@@ -43,11 +43,11 @@
 > nobody has audited this code for security. The interface may change without notice.
 
 > [!IMPORTANT]
-> - **Tested and not proved:** that a proof which `MerkleTree::proof` makes is accepted by `MerkleProof::verify`, and
->   which `Error` a refused proof gets. What `verify` accepts is proved: exactly the proofs whose root, worked out as the
->   definition says, is the given one.
-> - **Not proved either:** that an accepted proof means that the leaves are in the tree, as long as nobody finds two
->   inputs with one hash. That is why people use Merkle proofs, but no theorem here says it.
+> - **Proved, for a proof of one leaf:** if it is accepted, the leaf is in the tree at that index, or the proof shows
+>   two inputs with one hash. And a proof that `MerkleTree::proof` makes for a leaf is accepted.
+> - **Tested and not proved:** the second of these for a proof of several leaves at once, and which `Error` a refused
+>   proof gets. **Not proved:** the first for several leaves. What `verify` accepts is proved for any number of leaves:
+>   exactly the proofs whose root, worked out as the definition says, is the given one.
 > - **Leaves and inner nodes are hashed alike**, as in the crate, so an inner node can be passed off as a leaf. Hash
 >   your leaves with a prefix of their own, and take the count of leaves from a source that you trust.
 > - **Missing:** SHA-384, hash types other than 32 bytes, the serializer trait with the reversed order, and
@@ -211,9 +211,18 @@ flowchart LR
 | `Sha256::hash`, `Keccak256::hash` | SHA-256 of FIPS 180-4, and Keccak-256 |
 | `utils::indices` | The definitions of siblings, parents, depth and the indices that a proof needs |
 
-So the code works out the same root as the definition, for every input. That an honest proof passes `verify` is a
-theorem about the definitions alone, and this repository doesn't prove it yet: it is tested, for every tree and set of
-leaves of the tests. That a forged proof doesn't pass rests on the hash function, and no proof can show it.
+So the code works out the same root as the definition, for every input. Two theorems in
+[`specs/Law.antt`](rs_merkle/specs/Law.antt) say what that means for a proof of one leaf, for every hash function `d`
+whose results all have the same length, and every tree of fewer than 2^64 leaves:
+
+| Theorem | Says |
+|:--|:--|
+| `inclusion-one` | If the proof gives the root of the tree for the hash `h` at index `i`, then `h` is the leaf at `i`, or there are two different inputs with the same hash |
+| `verify-proof-one` | The proof that `helpers` picks for the leaf at `i` gives the root of the tree |
+
+The first takes the tree's true count of leaves, so take that count from a source that you trust. For several leaves in
+one proof, neither is proved. That an honest proof of several leaves passes is tested, for every tree and set of leaves
+of the tests. That nobody finds two inputs with one hash rests on the hash function, and no proof here can show it.
 
 The tree hashes leaves and inner nodes in the same way, and moves a node without a sibling up unchanged, as the crate
 does. A caller who wants leaves and inner nodes apart has to hash the leaves with a prefix first.
@@ -244,6 +253,8 @@ Lines of `rs_merkle`, without comments and blank ones, and without the copied ha
 | Code | Contracts and specification | Proofs |
 |--:|--:|--:|
 | 610 | 245 | 296 |
+
+The two theorems about a proof of one leaf, in `specs/Law.antt`, are another 615 lines.
 
 The tactic proved most loops once each had an invariant in terms of the definition and a lemma for one more step of
 it. The code was cut into small functions for that, such as `zip_from`, `pick_into` and `sort_nodes`, each with a
@@ -398,8 +409,9 @@ The best of three runs, on one x86-64 machine with AVX2 that other jobs shared, 
 
 ### Does a proved `verify` mean a proof can't be forged?
 
-No. It means `verify` computes what the definition says. That nobody can find a proof for a leaf that isn't in the
-tree rests on the hash function, and no proof here can show that.
+For a proof of one leaf, it means that a forged proof gives you two inputs with the same hash (`inclusion-one`). That
+nobody can find such a pair rests on the hash function, and no proof here can show that. You also need the right root
+and the right count of leaves.
 
 ### Why follow the crate's algorithm, odd inputs and all?
 
