@@ -1,0 +1,15 @@
+{
+  "name": "rs_merkle-rattle",
+  "owner": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "description": "Use rs_merkle-rattle, Merkle trees with proofs and multiproofs (the crate rs_merkle 1.5.0) for Rattle: trees, roots, proofs and their check are proved to be what a definition of the crate gives, with SHA-256 and Keccak-256.",
+  "plugins": [
+    {
+      "name": "rs_merkle-rattle",
+      "source": "./",
+      "description": "Use rs_merkle-rattle, Merkle trees with proofs and multiproofs (the crate rs_merkle 1.5.0) for Rattle: trees, roots, proofs and their check are proved to be what a definition of the crate gives, with SHA-256 and Keccak-256."
+    }
+  ]
+}

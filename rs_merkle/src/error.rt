@@ -1,0 +1,77 @@
+// Copyright 2026 The rs_merkle-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Why a root can't be worked out from a proof, or bytes aren't a proof.
+
+use std::fmt;
+
+/// What went wrong.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Drop)]
+pub enum ErrorKind {
+    /// The bytes of a proof aren't a whole number of hashes.
+    SerializedProofSizeIsIncorrect,
+    /// A layer of the tree has a node with no left child.
+    NotEnoughHelperNodes,
+    /// Bytes couldn't be made a hash. This library never gives it.
+    HashConversionError,
+    /// The proof has fewer hashes than the indices need.
+    NotEnoughHashesToCalculateRoot,
+    /// There are more indices than leaves, or fewer.
+    LeavesIndicesCountMismatch,
+}
+
+/// The kind of error, and the numbers of its message. `Display` gives the crate's message.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Drop)]
+pub struct Error {
+    kind: ErrorKind,
+    first: usize,
+    second: usize,
+}
+
+impl Error {
+    pub fn not_enough_helper_nodes() -> Error {
+        Error { kind: ErrorKind::NotEnoughHelperNodes, first: 0, second: 0 }
+    }
+
+    pub fn wrong_proof_size(proof_len: usize, hash_size: usize) -> Error {
+        Error { kind: ErrorKind::SerializedProofSizeIsIncorrect, first: proof_len, second: hash_size }
+    }
+
+    pub fn vec_to_hash_conversion_error() -> Error {
+        Error { kind: ErrorKind::HashConversionError, first: 0, second: 0 }
+    }
+
+    pub fn not_enough_hashes_to_calculate_root() -> Error {
+        Error { kind: ErrorKind::NotEnoughHashesToCalculateRoot, first: 0, second: 0 }
+    }
+
+    pub fn leaves_indices_count_mismatch(indices_len: usize, leaves_len: usize) -> Error {
+        Error { kind: ErrorKind::LeavesIndicesCountMismatch, first: indices_len, second: leaves_len }
+    }
+
+    pub fn kind(&self) -> ErrorKind {
+        self.kind
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.kind {
+            ErrorKind::SerializedProofSizeIsIncorrect => write!(
+                f,
+                "proof of size {} bytes can not be divided into chunks of {} bytes",
+                self.first, self.second
+            ),
+            ErrorKind::NotEnoughHelperNodes => f.write_str("not enough hashes to reconstruct the root"),
+            ErrorKind::HashConversionError => f.write_str("couldn't convert proof hash data into Hasher::Hash"),
+            ErrorKind::NotEnoughHashesToCalculateRoot => {
+                f.write_str("proof doesn't contain enough data to extract the root")
+            }
+            ErrorKind::LeavesIndicesCountMismatch => write!(
+                f,
+                "leaves indices count doesn't match leaves count: {} and {}",
+                self.first, self.second
+            ),
+        }
+    }
+}

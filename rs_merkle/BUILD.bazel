@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "rs_merkle",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@rattle//library/std",
+        "//sha256",
+        "//tiny_keccak",
+    ],
+)

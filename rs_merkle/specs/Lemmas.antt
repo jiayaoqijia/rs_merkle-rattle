@@ -1,0 +1,157 @@
+-- Copyright 2026 The rs_merkle-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- One more step of each definition, as the loops of the code take it.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use Bool, None, Option, Some, cond, eqb, false, true
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.rs_merkle.specs.Tree use
+    Node, at_or_zero, bits_below, build_from, concat, cons_some, difference, first_of, iterate, last_first, layer_at, needed_for,
+    pair_up, parents, prefix_some, siblings, sort, take_layers, trim, up, up_layer, with_leaves, zip
+from native.List use drop, drop-drop, drop_of_length-le, get_elem?, get_elem?-eq-none, length, length-drop, set, take, take-nil
+from native.Nat use pow-succ', pow-zero
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub prefix-cons : {A : Type 0} (front : List A) (x : A) (o : Option (List A)) →
+    prefix_some front (cons_some x o) ≡ prefix_some (front ++ [ x ]) o
+prefix-cons front x None = refl
+prefix-cons front x (Some r) = ap Some (sym (append_assoc front [ x ] r))
+
+pub zip-next : (i : ℕ) (r : List ℕ) (hs : List (List ℕ)) (at : ℕ) {h : List ℕ} → get_elem? hs at ≡ Some h →
+    zip (i ∷ r) (drop at hs) ≡ (i, h) ∷ zip r (drop (at + 1) hs)
+zip-next i r hs at found = rw (drop_next hs at found) refl
+
+pub up-two : (d : List ℕ → List ℕ) (l : List (List ℕ)) (at : ℕ) {a b : List ℕ} →
+    get_elem? l at ≡ Some a → get_elem? l (at + 1) ≡ Some b →
+    up d (drop at l) ≡ d (a ++ b) ∷ up d (drop (at + 1 + 1) l)
+up-two d l at fa fb = rw (drop_next l at fa, drop_next l (at + 1) fb) refl
+
+pub up-one : (d : List ℕ → List ℕ) (l : List (List ℕ)) (at : ℕ) {a : List ℕ} →
+    get_elem? l at ≡ Some a → length l ≤ at + 1 → up d (drop at l) ≡ [ a ] ++ up d (drop (at + 1) l)
+up-one d l at fa short = rw (drop_next l at fa, drop_of_length-le l short) refl
+
+pub pair-two : (d : List ℕ → List ℕ) (p : ℕ) (ps : List ℕ) (l : List (List ℕ)) (at : ℕ) {a b : List ℕ} →
+    get_elem? l at ≡ Some a → get_elem? l (at + 1) ≡ Some b →
+    pair_up d (p ∷ ps) (drop at l) ≡ cons_some (p, d (a ++ b)) (pair_up d ps (drop (at + 1 + 1) l))
+pair-two d p ps l at fa fb = rw (drop_next l at fa, drop_next l (at + 1) fb) refl
+
+pub pair-one : (d : List ℕ → List ℕ) (p : ℕ) (ps : List ℕ) (l : List (List ℕ)) (at : ℕ) {a : List ℕ} →
+    get_elem? l at ≡ Some a → length l ≤ at + 1 →
+    pair_up d (p ∷ ps) (drop at l) ≡ cons_some (p, a) (pair_up d ps (drop (at + 1) l))
+pair-one d p ps l at fa short = rw (drop_next l at fa, drop_of_length-le l short) refl
+
+pub pair-none : (d : List ℕ → List ℕ) (p : ℕ) (ps : List ℕ) (l : List (List ℕ)) (at : ℕ) →
+    length l ≤ at → pair_up d (p ∷ ps) (drop at l) ≡ None
+pair-none d p ps l at short = rw (drop_of_length-le l short) refl
+
+pub iterate-step : (d : List ℕ → List ℕ) (k : ℕ) (l : List (List ℕ)) → 0 < k →
+    iterate d k l ≡ l ∷ iterate d (k - 1) (up d l)
+iterate-step d zero l lt = absurd (omega only (lt))
+iterate-step d (suc k) l lt = let e : suc k - 1 ≡ k = omega in rw e refl
+
+pub layer_at-at : (p : List (List Node)) (k : ℕ) {l : List Node} → get_elem? p k ≡ Some l → layer_at p k ≡ l
+layer_at-at [] k found = absurd (cc (found))
+layer_at-at (m ∷ r) zero found = cc (found)
+layer_at-at (m ∷ r) (suc k) found = layer_at-at r k found
+
+pub layer_at-past : (p : List (List Node)) (k : ℕ) → length p ≤ k → layer_at p k ≡ []
+layer_at-past [] k past = refl
+layer_at-past (m ∷ r) zero past = absurd (omega only (past))
+layer_at-past (m ∷ r) (suc k) past = layer_at-past r k (omega only (past))
+
+pub build-some : (d : List ℕ → List ℕ) (p : List (List Node)) (f k : ℕ) (c : List Node) {next : List Node} →
+    up_layer d (sort (c ++ layer_at p k)) ≡ Some next → 0 < f →
+    build_from d p f k c ≡ cons_some (sort (c ++ layer_at p k)) (build_from d p (f - 1) (k + 1) next)
+build-some d p zero k c found lt = absurd (omega only (lt))
+build-some d p (suc f) k c found lt =
+    let e1 : suc f - 1 ≡ f = omega in
+    let e2 : k + 1 ≡ suc k = omega in
+    rw (found, e1, e2) refl
+
+pub build-none : (d : List ℕ → List ℕ) (p : List (List Node)) (f k : ℕ) (c : List Node) →
+    up_layer d (sort (c ++ layer_at p k)) ≡ None → 0 < f → build_from d p f k c ≡ None
+build-none d p zero k c found lt = absurd (omega only (lt))
+build-none d p (suc f) k c found lt = rw found refl
+
+pub bits-step : (k n : ℕ) → 0 < n → n < 2 ^ k →
+    (bits_below k n ≡ suc (bits_below (k - 1) (n / 2))) × (n / 2 < 2 ^ (k - 1)) × (0 < k)
+bits-step zero n pos small = absurd (omega (pow-zero 2, pos, small))
+bits-step (suc k) n pos small =
+    let e : suc k - 1 ≡ k = omega in
+    let nonzero : eqb n 0 ≡ false = grind (pos) in
+    (rw (e, nonzero) refl, rw e (omega (pow-succ' 2 k, small)), omega)
+
+pub needed-step : (k c : ℕ) (nodes : List ℕ) → 0 < k →
+    needed_for k c nodes
+      ≡ difference (trim c nodes (siblings nodes)) nodes ∷ needed_for (k - 1) ((c + 1) / 2) (parents nodes)
+needed-step zero c nodes lt = absurd (omega only (lt))
+needed-step (suc k) c nodes lt = let e : suc k - 1 ≡ k = omega in rw e refl
+
+pub trim-pop : (c : ℕ) (nodes sibs : List ℕ) → ¬ (c % 2 ≡ 0) → 0 < length nodes →
+    get_elem? nodes (length nodes - 1) ≡ Some (c - 1) → trim c nodes sibs ≡ take (length sibs - 1) sibs
+trim-pop c nodes sibs odd some last = grind_qf (odd, some, last)
+
+pub trim-even : (c : ℕ) (nodes sibs : List ℕ) → c % 2 ≡ 0 → trim c nodes sibs ≡ sibs
+trim-even c nodes sibs even = grind_qf (even)
+
+pub trim-empty : (c : ℕ) (nodes sibs : List ℕ) → length nodes ≡ 0 → trim c nodes sibs ≡ sibs
+trim-empty c nodes sibs empty = grind_qf (empty)
+
+pub trim-other : (c x : ℕ) (nodes sibs : List ℕ) → get_elem? nodes (length nodes - 1) ≡ Some x → ¬ (x ≡ c - 1) →
+    trim c nodes sibs ≡ sibs
+trim-other c x nodes sibs last other = grind_qf (last, other)
+
+pub take_layers-step : (proof : List (List ℕ)) (is : List ℕ) (rest : List (List ℕ)) → length is ≤ length proof →
+    take_layers proof (is ∷ rest) ≡ cons_some (zip is proof) (take_layers (drop (length is) proof) rest)
+take_layers-step proof is rest enough = grind_qf (enough)
+
+pub top-last : {A : Type 0} (ls : List (List A)) {l : List A} →
+    get_elem? ls (length ls - 1) ≡ Some l → last_first ls ≡ first_of l
+top-last [] found = absurd (cc (found))
+top-last (m ∷ []) found = ap first_of (cc (found))
+top-last (m ∷ n ∷ r) found =
+    let e : length (m ∷ n ∷ r) - 1 ≡ suc (length (n ∷ r) - 1) = omega in
+    top-last (n ∷ r) (rw e at found)
+
+pub first_of-at : {A : Type 0} (l : List A) {x : A} → get_elem? l 0 ≡ Some x → first_of l ≡ Some x
+first_of-at [] found = absurd (cc (found))
+first_of-at (y ∷ r) found = ap Some (cc (found))
+
+pub first_of-empty : {A : Type 0} (l : List A) → length l ≡ 0 → first_of l ≡ None
+first_of-empty [] empty = refl
+first_of-empty (y ∷ r) empty = absurd (omega only (empty))
+
+pub last_first-empty : {A : Type 0} (ls : List (List A)) → length ls ≡ 0 → last_first ls ≡ None
+last_first-empty [] empty = refl
+last_first-empty (y ∷ r) empty = absurd (omega only (empty))
+
+pub with_leaves-set : (pl : List (List Node)) (leaves : List Node) {f : List Node} → get_elem? pl 0 ≡ Some f →
+    with_leaves pl leaves ≡ set pl 0 (sort (f ++ leaves))
+with_leaves-set [] leaves found = absurd (cc (found))
+with_leaves-set (g ∷ r) leaves {f} found =
+    let same : g ≡ f = cc (found) in
+    rw same refl
+
+pub with_leaves-empty : (pl : List (List Node)) (leaves : List Node) → length pl ≡ 0 →
+    with_leaves pl leaves ≡ pl ++ [ leaves ]
+with_leaves-empty [] leaves empty = refl
+with_leaves-empty (g ∷ r) leaves empty = absurd (omega only (empty))
+
+pub at_or_zero-at : (xs : List ℕ) (i : ℕ) {v : ℕ} → get_elem? xs i ≡ Some v → at_or_zero xs i ≡ v
+at_or_zero-at xs i found = rw found refl
+
+pub at_or_zero-past : (xs : List ℕ) (i : ℕ) → length xs ≤ i → at_or_zero xs i ≡ 0
+at_or_zero-past xs i past = rw (get_elem?-eq-none xs past) refl
+
+pub take-add : {A : Type 0} (i k : ℕ) (l : List A) → take (i + k) l ≡ take i l ++ take k (drop i l)
+take-add zero k l = let e : 0 + k ≡ k = omega in rw e refl
+take-add (suc i) k [] = take-nil (suc i + k) ∙ sym (take-nil k)
+take-add (suc i) k (x ∷ xs) =
+    let e : suc i + k ≡ suc (i + k) = omega in
+    rw e (ap (λ r. x ∷ r) (take-add i k xs))
+
+pub concat-push : (hs : List (List ℕ)) (h : List ℕ) → concat (hs ++ [ h ]) ≡ concat hs ++ h
+concat-push [] h = append-nil h
+concat-push (g ∷ hs) h = rw (concat-push hs h) (sym (append_assoc g (concat hs) h))

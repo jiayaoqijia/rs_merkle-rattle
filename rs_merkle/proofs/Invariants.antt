@@ -1,0 +1,174 @@
+-- Copyright 2026 The rs_merkle-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use Bool, Option, Some, false, true, ⊤
+from Rattle.rs_merkle.crate.given use
+    lists-extend-given, lists-zip_from-given, merkle_proof-impl-MerkleProof-T-from_bytes-given,
+    merkle_proof-impl-MerkleProof-T-root-given, merkle_proof-impl-MerkleProof-T-to_bytes-given,
+    merkle_tree-impl-MerkleTree-T-helper_nodes-given, merkle_tree-impl-MerkleTree-T-rollback-given,
+    merkle_tree-layers_of-given, merkle_tree-pick_into-given, merkle_tree-up-given, partial_tree-build-given,
+    partial_tree-hashes_of-given, partial_tree-indices_of-given, partial_tree-insert-given,
+    partial_tree-parent_layer-given, partial_tree-sort_nodes-given, utils-collections-contains-given,
+    utils-collections-difference-given, utils-collections-to_hex_string-given, utils-indices-parent_indices-given,
+    utils-indices-proof_indices_by_layers-given, utils-indices-sibling_indices-given, utils-indices-tree_depth-given
+from Rattle.rs_merkle.specs use
+    bits, bits_below, build, build_from, concat, difference, has, hashes_of, helpers, indices_of, insert, iterate, layers,
+    needed, needed_for, pair_up, parents, parents_after, pick, siblings, sort, sort_onto, take_layers, up, up_layer,
+    zip, prefix_some
+from native.List use drop, length, take
+from std.List use List, ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub utils-collections-contains {𝓁} : utils-collections-contains-given {𝓁, _}
+utils-collections-contains = record {
+  loop-item = λ now. has now.items.now now.x ≡ has now.item-iterator now.x;
+}
+
+abbrev pub utils-collections-difference {𝓁} : utils-collections-difference-given {𝓁, _}
+utils-collections-difference = record {
+  loop-x = λ now. now.out ++ difference now.x-iterator now.b.now ≡ difference now.a.now now.b.now;
+}
+
+abbrev pub utils-collections-to_hex_string {𝓁} : utils-collections-to_hex_string-given {𝓁, _}
+utils-collections-to_hex_string = record {
+  loop-byte = λ now. ⊤;
+}
+
+abbrev pub utils-indices-sibling_indices {𝓁} : utils-indices-sibling_indices-given {𝓁, _}
+utils-indices-sibling_indices = record {
+  loop-index = λ now. now.out ++ siblings now.index-iterator ≡ siblings now.indices.now;
+}
+
+abbrev pub utils-indices-parent_indices {𝓁} : utils-indices-parent_indices-given {𝓁, _}
+utils-indices-parent_indices = record {
+  loop-index = λ now. now.out ++ parents_after now.started now.last now.index-iterator ≡ parents now.indices.now;
+}
+
+abbrev pub utils-indices-tree_depth {𝓁} : utils-indices-tree_depth-given {𝓁, _}
+utils-indices-tree_depth = record {
+  loop-left = λ now.
+      (now.depth + bits_below (64 - now.depth) now.left ≡ bits now.leaves_count)
+      × (now.left < 2 ^ (64 - now.depth)) × (now.depth ≤ 64);
+  loop-left-measure = λ now. now.left;
+}
+
+abbrev pub utils-indices-proof_indices_by_layers {𝓁} : utils-indices-proof_indices_by_layers-given {𝓁, _}
+utils-indices-proof_indices_by_layers = record {
+  loop-layer = λ now.
+      (now.proof_indices ++ needed_for (now.depth - now.layer) now.count now.layer_nodes
+        ≡ needed now.sorted_leaf_indices.now now.leaves_count)
+      × (now.layer ≤ now.depth);
+  loop-layer-measure = λ now. now.depth - now.layer;
+}
+
+abbrev pub lists-extend {𝓁} : (g : _) → lists-extend-given {𝓁, _} g
+lists-extend g = record {
+  loop-x = λ now. now.to.old ++ now.x-iterator ≡ now.args.to.old ++ now.from.now;
+}
+
+abbrev pub lists-zip_from {𝓁} : lists-zip_from-given {𝓁, _}
+lists-zip_from = record {
+  loop-index = λ now.
+      (now.out ++ zip now.index-iterator (drop now.at now.hashes.now) ≡ zip now.indices.now (drop now.from now.hashes.now))
+      × (now.at + length now.index-iterator ≡ now.from + length now.indices.now)
+      × (now.from + length now.indices.now ≤ length now.hashes.now);
+}
+
+abbrev pub partial_tree-insert {𝓁} : partial_tree-insert-given {𝓁, _}
+partial_tree-insert = record {
+  loop-item = λ now.
+      (now.placed ≡ false → now.out ++ insert now.x now.item-iterator ≡ insert now.x now.items.now)
+      × (now.placed ≡ true → now.out ++ now.item-iterator ≡ insert now.x now.items.now);
+}
+
+abbrev pub partial_tree-sort_nodes {𝓁} : partial_tree-sort_nodes-given {𝓁, _}
+partial_tree-sort_nodes = record {
+  loop-item = λ now. sort_onto now.out now.item-iterator ≡ sort now.items.now;
+}
+
+abbrev pub partial_tree-indices_of {𝓁} : partial_tree-indices_of-given {𝓁, _}
+partial_tree-indices_of = record {
+  loop-node = λ now. now.out ++ indices_of now.node-iterator ≡ indices_of now.nodes.now;
+}
+
+abbrev pub partial_tree-hashes_of {𝓁} : partial_tree-hashes_of-given {𝓁, _}
+partial_tree-hashes_of = record {
+  loop-node = λ now. now.out ++ hashes_of now.node-iterator ≡ hashes_of now.nodes.now;
+}
+
+abbrev pub partial_tree-parent_layer {𝓁} : (g : _) → partial_tree-parent_layer-given {𝓁, _} g
+partial_tree-parent_layer g = record {
+  loop-parent = λ now.
+      (prefix_some now.out (pair_up g.T-Hasher.digest now.parent-iterator (drop now.at now.nodes))
+        ≡ up_layer g.T-Hasher.digest now.layer.now)
+      × (now.at ≤ length now.nodes);
+}
+
+abbrev pub partial_tree-build {𝓁} : (g : _) → partial_tree-build-given {𝓁, _} g
+partial_tree-build g = record {
+  loop-layer = λ now.
+      (prefix_some now.tree
+          (build_from g.T-Hasher.digest now.partial_layers.now (now.depth - now.layer) now.layer now.current)
+        ≡ build g.T-Hasher.digest now.partial_layers.now now.depth)
+      × (now.layer ≤ now.depth);
+  loop-layer-measure = λ now. now.depth - now.layer;
+}
+
+abbrev pub merkle_tree-up {𝓁} : (g : _) → merkle_tree-up-given {𝓁, _} g
+merkle_tree-up g = record {
+  loop-at = λ now.
+      (now.out ++ up g.T-Hasher.digest (drop now.at now.layer.now) ≡ up g.T-Hasher.digest now.layer.now)
+      × (now.at ≤ length now.layer.now);
+  loop-at-measure = λ now. length now.layer - now.at;
+}
+
+abbrev pub merkle_tree-layers_of {𝓁} : (g : _) → merkle_tree-layers_of-given {𝓁, _} g
+merkle_tree-layers_of g = record {
+  loop-layer = λ now.
+      (now.layers ++ iterate g.T-Hasher.digest (now.depth - now.layer) now.current
+        ≡ layers g.T-Hasher.digest now.leaves.now)
+      × (now.layer ≤ now.depth);
+  loop-layer-measure = λ now. now.depth - now.layer;
+}
+
+abbrev pub merkle_tree-pick_into {𝓁} : merkle_tree-pick_into-given {𝓁, _}
+merkle_tree-pick_into = record {
+  loop-index = λ now.
+      now.helpers.old ++ pick now.index-iterator now.layer.now ≡ now.args.helpers.old ++ pick now.needed.now now.layer.now;
+}
+
+abbrev pub merkle_tree-impl-MerkleTree-T-helper_nodes {𝓁} : (g : _) → merkle_tree-impl-MerkleTree-T-helper_nodes-given {𝓁, _} g
+merkle_tree-impl-MerkleTree-T-helper_nodes g = record {
+  loop-layer = λ now.
+      now.helpers ++ helpers now.layer-iterator now.current ≡ helpers now.self.now.layers now.leaf_indices.now;
+}
+
+abbrev pub merkle_tree-impl-MerkleTree-T-rollback {𝓁} : (g : _) → merkle_tree-impl-MerkleTree-T-rollback-given {𝓁, _} g
+merkle_tree-impl-MerkleTree-T-rollback g = record {
+  loop-i = λ now. (now.kept ≡ take now.i now.leaves) × (now.i ≤ length now.leaves) × (now.i ≤ now.count);
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+abbrev pub merkle_proof-impl-MerkleProof-T-to_bytes {𝓁} : (g : _) → merkle_proof-impl-MerkleProof-T-to_bytes-given {𝓁, _} g
+merkle_proof-impl-MerkleProof-T-to_bytes g = record {
+  loop-hash = λ now. now.out ++ concat now.hash-iterator ≡ concat now.self.now.proof_hashes;
+}
+
+abbrev pub merkle_proof-impl-MerkleProof-T-from_bytes {𝓁} :
+    (g : _) → merkle_proof-impl-MerkleProof-T-from_bytes-given {𝓁, _} g
+merkle_proof-impl-MerkleProof-T-from_bytes g = record {
+  loop-rest = λ now. (length now.rest.now % 32 ≡ 0) × (concat now.hashes ++ now.rest.now ≡ now.bytes.now);
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub merkle_proof-impl-MerkleProof-T-root {𝓁} : (g : _) → merkle_proof-impl-MerkleProof-T-root-given {𝓁, _} g
+merkle_proof-impl-MerkleProof-T-root g = record {
+  loop-indices = λ now.
+      (prefix_some now.proof_layers (take_layers (drop now.used now.self.now.proof_hashes) now.indices-iterator)
+        ≡ take_layers now.self.now.proof_hashes now.needed)
+      × (now.used ≤ length now.self.now.proof_hashes);
+}

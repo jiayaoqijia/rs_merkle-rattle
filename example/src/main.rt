@@ -1,0 +1,50 @@
+// Copyright 2026 The rs_merkle-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! A tree of five leaves, a proof of two of them, and its check. The contracts of `root_of` and `checked` are proved
+//! from those of the library.
+
+#![targets("x86_64-linux")]
+
+use rs_merkle::algorithms::Sha256;
+use rs_merkle::utils::collections::to_hex_string;
+use rs_merkle::{Hash, Hasher, MerkleProof, MerkleTree};
+
+ghost { from Rattle.sha256.specs use sha256 };
+ghost { from Rattle.rs_merkle.specs use layers, proof_root, top };
+
+/// The root of the SHA-256 tree of these leaves.
+#[total]
+fn root_of(leaves: &Vec<Hash>) -> Option<Hash>
+    ensures { result ≡ top (layers sha256 leaves.now) }
+{
+    let tree: MerkleTree<Sha256> = MerkleTree::from_leaves(leaves);
+    tree.root()
+}
+
+/// Whether the proof shows that these leaves are at these places in a tree of `count` leaves with this root.
+#[total]
+fn checked(proof: &MerkleProof<Sha256>, root: Hash, indices: &Vec<usize>, leaves: &Vec<Hash>, count: usize) -> bool
+    ensures { result ≡ true → proof_root sha256 proof.now.proof_hashes indices.now leaves.now count ≡ Some root }
+{
+    proof.verify(root, indices, leaves, count)
+}
+
+#[unconfined]
+fn main() {
+    let leaves: Vec<Hash> =
+        vec![Sha256::hash(b"a"), Sha256::hash(b"b"), Sha256::hash(b"c"), Sha256::hash(b"d"), Sha256::hash(b"e")];
+    let tree: MerkleTree<Sha256> = MerkleTree::from_leaves(&leaves);
+    let root = match root_of(&leaves) {
+        Some(root) => root,
+        None => return,
+    };
+    println!("root: {}", to_hex_string(&root));
+    let indices = vec![1usize, 3];
+    let proven = vec![leaves[1], leaves[3]];
+    let proof = tree.proof(&indices);
+    println!("proof: {} hashes, {} bytes", proof.proof_hashes().len(), proof.to_bytes().len());
+    println!("leaves 1 and 3 are in it: {}", checked(&proof, root, &indices, &proven, leaves.len()));
+    let wrong = vec![leaves[1], leaves[2]];
+    println!("leaf 2 at place 3 is in it: {}", checked(&proof, root, &indices, &wrong, leaves.len()));
+}

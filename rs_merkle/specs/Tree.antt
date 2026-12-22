@@ -1,0 +1,218 @@
+-- Copyright 2026 The rs_merkle-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Merkle trees as the crate rs_merkle 1.5.0 builds them, and what its proofs and multiproofs give. A hash is the list of
+-- its bytes, and `d` is the hash function.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ, ◌%◌, ◌&&◌,
+    ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use get_elem?
+
+-- The parent of two nodes, and of a node without a right sibling.
+abbrev pub join : (List ℕ → List ℕ) → List ℕ → Option (List ℕ) → List ℕ
+join d l None = l
+join d l (Some r) = d (l ++ r)
+
+-- Whether a list of indices has `x`.
+abbrev pub has : List ℕ → ℕ → Bool
+has [] x = false
+has (y ∷ ys) x = cond (eqb y x) true (has ys x)
+
+-- The items of `a` that aren't in `b`.
+abbrev pub difference : List ℕ → List ℕ → List ℕ
+difference [] b = []
+difference (x ∷ xs) b = cond (has b x) [] [ x ] ++ difference xs b
+
+-- The other child of the same parent. The crate's `index + 1` wraps at 2^64 in a release build.
+abbrev pub sibling : ℕ → ℕ
+sibling i = cond (eqb (i % 2) 0) ((i + 1) % 2 ^ 64) (i - 1)
+
+abbrev pub siblings : List ℕ → List ℕ
+siblings [] = []
+siblings (i ∷ r) = sibling i ∷ siblings r
+
+-- The parents, without one twice in a row. `started` and `last` say what came before.
+abbrev pub parents_after : Bool → ℕ → List ℕ → List ℕ
+parents_after started last [] = []
+parents_after started last (i ∷ r) =
+  cond (started && eqb last (i / 2)) (parents_after started last r) ((i / 2) ∷ parents_after true (i / 2) r)
+
+abbrev pub parents : List ℕ → List ℕ
+parents is = parents_after false 0 is
+
+-- The count of bits of a number below 2^fuel.
+abbrev pub bits_below : ℕ → ℕ → ℕ
+bits_below zero n = 0
+bits_below (suc fuel) n = cond (eqb n 0) 0 (suc (bits_below fuel (n / 2)))
+
+abbrev pub bits : ℕ → ℕ
+bits n = bits_below 64 n
+
+-- The item at `i`, or 0.
+abbrev pub at_or_zero : List ℕ → ℕ → ℕ
+at_or_zero xs i = elim (get_elem? xs i) [ None ↦ 0 | Some x ↦ x ]
+
+-- The siblings that a layer of `c` nodes needs: the last node of an odd layer has none.
+abbrev pub trim : ℕ → List ℕ → List ℕ → List ℕ
+trim c nodes sibs =
+  cond (not (eqb (c % 2) 0) && not (eqb (length nodes) 0) && eqb (at_or_zero nodes (length nodes - 1)) (c - 1))
+    (take (length sibs - 1) sibs) sibs
+
+-- For each of `k` layers, the indices of the nodes that a proof gives, for these nodes of a layer of `c` nodes.
+abbrev pub needed_for : ℕ → ℕ → List ℕ → List (List ℕ)
+needed_for zero c nodes = []
+needed_for (suc k) c nodes =
+  difference (trim c nodes (siblings nodes)) nodes ∷ needed_for k ((c + 1) / 2) (parents nodes)
+
+abbrev pub needed : List ℕ → ℕ → List (List ℕ)
+needed nodes c = needed_for (bits c) c nodes
+
+-- A node of a partial tree: its index in its layer, and its hash.
+abbrev pub Node : Type 0
+Node = ℕ × List ℕ
+
+-- `x` before the first node with a larger index.
+abbrev pub insert : Node → List Node → List Node
+insert x [] = [ x ]
+insert x (y ∷ ys) = cond (ltb x.0 y.0) (x ∷ y ∷ ys) (y ∷ insert x ys)
+
+abbrev pub sort_onto : List Node → List Node → List Node
+sort_onto acc [] = acc
+sort_onto acc (x ∷ r) = sort_onto (insert x acc) r
+
+-- The nodes by index, stably.
+abbrev pub sort : List Node → List Node
+sort xs = sort_onto [] xs
+
+abbrev pub indices_of : List Node → List ℕ
+indices_of [] = []
+indices_of (x ∷ r) = x.0 ∷ indices_of r
+
+abbrev pub hashes_of : List Node → List (List ℕ)
+hashes_of [] = []
+hashes_of (x ∷ r) = x.1 ∷ hashes_of r
+
+-- The list after `front`, if there is one.
+abbrev pub prefix_some : {A : Type 0} → List A → Option (List A) → Option (List A)
+prefix_some front None = None
+prefix_some front (Some r) = Some (front ++ r)
+
+abbrev pub cons_some : {A : Type 0} → A → Option (List A) → Option (List A)
+cons_some x None = None
+cons_some x (Some r) = Some (x ∷ r)
+
+-- Each parent gets the two nodes at its place in the list: the first parent the first two, and so on.
+abbrev pub pair_up : (List ℕ → List ℕ) → List ℕ → List (List ℕ) → Option (List Node)
+pair_up d [] nodes = Some []
+pair_up d (p ∷ ps) [] = None
+pair_up d (p ∷ ps) (a ∷ []) = cons_some (p, a) (pair_up d ps [])
+pair_up d (p ∷ ps) (a ∷ b ∷ r) = cons_some (p, d (a ++ b)) (pair_up d ps r)
+
+-- The layer above, as the crate's `PartialTree::build_tree` works it out.
+abbrev pub up_layer : (List ℕ → List ℕ) → List Node → Option (List Node)
+up_layer d layer = pair_up d (parents (indices_of layer)) (hashes_of layer)
+
+abbrev pub layer_at : List (List Node) → ℕ → List Node
+layer_at [] k = []
+layer_at (l ∷ r) zero = l
+layer_at (l ∷ r) (suc k) = layer_at r k
+
+-- `fuel` more layers from layer `k`, whose nodes so far are `current`.
+abbrev pub build_from : (List ℕ → List ℕ) → List (List Node) → ℕ → ℕ → List Node → Option (List (List Node))
+build_from d partial zero k current = Some [ current ]
+build_from d partial (suc fuel) k current =
+  elim (up_layer d (sort (current ++ layer_at partial k))) [
+    None ↦ None
+  | Some next ↦ cons_some (sort (current ++ layer_at partial k)) (build_from d partial fuel (suc k) next)
+  ]
+
+-- The crate's `PartialTree::build`.
+abbrev pub build : (List ℕ → List ℕ) → List (List Node) → ℕ → Option (List (List Node))
+build d partial depth = build_from d partial depth 0 []
+
+abbrev pub zip : List ℕ → List (List ℕ) → List Node
+zip [] hs = []
+zip (i ∷ is) [] = []
+zip (i ∷ is) (h ∷ hs) = (i, h) ∷ zip is hs
+
+-- The proof's hashes, layer by layer, for the indices that each layer needs.
+abbrev pub take_layers : List (List ℕ) → List (List ℕ) → Option (List (List Node))
+take_layers proof [] = Some []
+take_layers proof (is ∷ rest) =
+  cond (ltb (length proof) (length is)) None
+    (cons_some (zip is proof) (take_layers (drop (length is) proof) rest))
+
+-- The leaves go into the first layer, or are the only one.
+abbrev pub with_leaves : List (List Node) → List Node → List (List Node)
+with_leaves [] leaves = [ leaves ]
+with_leaves (first ∷ rest) leaves = sort (first ++ leaves) ∷ rest
+
+abbrev pub first_of : {A : Type 0} → List A → Option A
+first_of [] = None
+first_of (x ∷ r) = Some x
+
+abbrev pub last_first : {A : Type 0} → List (List A) → Option A
+last_first [] = None
+last_first (l ∷ []) = first_of l
+last_first (l ∷ m ∷ r) = last_first (m ∷ r)
+
+abbrev pub root_of : Option (List (List Node)) → Option (List ℕ)
+root_of None = None
+root_of (Some layers) = elim (last_first layers) [ None ↦ None | Some x ↦ Some x.1 ]
+
+-- What `MerkleProof::root` gives, or `None` for an error.
+abbrev pub proof_root : (List ℕ → List ℕ) → List (List ℕ) → List ℕ → List (List ℕ) → ℕ → Option (List ℕ)
+proof_root d proof is hs n =
+  cond (eqb (length is) (length hs))
+    (elim (take_layers proof (needed (indices_of (sort (zip is hs))) n)) [
+      None ↦ None
+    | Some layers ↦ root_of (build d (with_leaves layers (sort (zip is hs))) (bits n))
+    ])
+    None
+
+-- The layer above a whole layer.
+abbrev pub up : (List ℕ → List ℕ) → List (List ℕ) → List (List ℕ)
+up d [] = []
+up d (a ∷ []) = [ a ]
+up d (a ∷ b ∷ r) = d (a ++ b) ∷ up d r
+
+abbrev pub iterate : (List ℕ → List ℕ) → ℕ → List (List ℕ) → List (List (List ℕ))
+iterate d zero l = [ l ]
+iterate d (suc k) l = l ∷ iterate d k (up d l)
+
+-- The layers of the tree of these leaves, as the crate keeps them.
+abbrev pub layers : (List ℕ → List ℕ) → List (List ℕ) → List (List (List ℕ))
+layers d [] = []
+layers d (x ∷ r) = iterate d (bits (length (x ∷ r))) (x ∷ r)
+
+-- The root: the first node of the last layer.
+abbrev pub top : List (List (List ℕ)) → Option (List ℕ)
+top layers = last_first layers
+
+-- The nodes of a layer at these indices, where there are such nodes.
+abbrev pub pick : List ℕ → List (List ℕ) → List (List ℕ)
+pick [] layer = []
+pick (i ∷ r) layer = elim (get_elem? layer i) [ None ↦ pick r layer | Some h ↦ h ∷ pick r layer ]
+
+-- The hashes of the crate's proof of the leaves at these indices.
+abbrev pub helpers : List (List (List ℕ)) → List ℕ → List (List ℕ)
+helpers [] current = []
+helpers (layer ∷ rest) current =
+  pick (difference (siblings current) current) layer ++ helpers rest (parents current)
+
+
+-- The leaves of a tree: its first layer.
+abbrev pub leaves_of : List (List (List ℕ)) → List (List ℕ)
+leaves_of [] = []
+leaves_of (l ∷ r) = l
+
+-- How many leaves the tree has after a rollback: the count of the commit before the last, or 0.
+abbrev pub kept_after : List ℕ → ℕ
+kept_after history = at_or_zero (take (length history - 1) history) (length history - 1 - 1)
+
+-- The bytes of the hashes, one after the other.
+abbrev pub concat : List (List ℕ) → List ℕ
+concat [] = []
+concat (h ∷ r) = h ++ concat r

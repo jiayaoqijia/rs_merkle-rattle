@@ -1,0 +1,7 @@
+// Copyright 2026 The rs_merkle-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The helpers of the crate's module `utils`.
+
+pub mod collections;
+pub mod indices;

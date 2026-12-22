@@ -1,0 +1,33 @@
+// Copyright 2026 The rs_merkle-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The hash functions: SHA-256, and Keccak-256 as Ethereum uses it.
+
+use crate::hasher::{Hash, Hasher};
+
+ghost { from Rattle.sha256.specs use sha256 };
+ghost { from Rattle.tiny_keccak.specs use keccak256 };
+
+/// SHA-256, from FIPS 180-4.
+#[derive(Clone, Copy, Drop)]
+pub struct Sha256 {}
+
+impl Hasher for Sha256 {
+    ghost digest = { sha256 };
+
+    fn hash(data: &[u8]) -> Hash {
+        sha256::SHA256(data)
+    }
+}
+
+/// Keccak-256, the hash of Ethereum.
+#[derive(Clone, Copy, Drop)]
+pub struct Keccak256 {}
+
+impl Hasher for Keccak256 {
+    ghost digest = { keccak256 };
+
+    fn hash(data: &[u8]) -> Hash {
+        tiny_keccak::keccak256(data)
+    }
+}

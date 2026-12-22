@@ -1,0 +1,31 @@
+// Copyright 2026 The rs_merkle-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The hash function of a tree.
+
+/// A hash, and so a node of a tree. The crate lets the hash function choose its type. Here every hash has 32 bytes.
+pub type Hash = [u8; 32];
+
+/// A hash function, such as `algorithms::Sha256`. `digest` says what it gives.
+pub trait Hasher {
+    ghost digest: { List ℕ → List ℕ };
+
+    fn hash(data: &[u8]) -> Hash
+        ensures { result ≡ digest data.now };
+}
+
+/// The parent of two nodes: the hash of the two, one after the other. A node without a right sibling is its own
+/// parent.
+pub fn concat_and_hash<T: Hasher>(left: &Hash, right: Option<Hash>) -> Hash
+    ensures { result ≡ specs.join T-Hasher.digest left.now right }
+{
+    match right {
+        Some(right) => {
+            let mut both: Vec<u8> = Vec::new();
+            both.extend_from_slice(left);
+            both.extend_from_slice(&right);
+            T::hash(&both)
+        }
+        None => *left,
+    }
+}

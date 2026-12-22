@@ -1,0 +1,40 @@
+// Copyright 2026 The rs_merkle-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Lists of indices, and hexadecimal text.
+
+/// Whether `x` is in `items`.
+pub fn contains(items: &[usize], x: usize) -> bool
+    ensures { result ≡ specs.has items.now x }
+{
+    for &item in items {
+        if item == x {
+            return true;
+        }
+    }
+    false
+}
+
+/// The items of `a` that aren't in `b`, in their order.
+pub fn difference(a: &[usize], b: &[usize]) -> Vec<usize>
+    ensures { result ≡ specs.difference a.now b.now }
+{
+    let mut out = Vec::new();
+    for &x in a {
+        if !contains(b, x) {
+            out.push(x);
+        }
+    }
+    out
+}
+
+/// The bytes in lowercase hexadecimal.
+pub fn to_hex_string(bytes: &[u8]) -> String {
+    let digits = b"0123456789abcdef";
+    let mut out = String::new();
+    for &byte in bytes {
+        out.push(digits[(byte / 16) as usize] as char);
+        out.push(digits[(byte % 16) as usize] as char);
+    }
+    out
+}

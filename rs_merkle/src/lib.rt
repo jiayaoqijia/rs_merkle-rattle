@@ -1,0 +1,21 @@
+// Copyright 2026 The rs_merkle-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Merkle trees of 32-byte hashes, their proofs and multiproofs, with the interface of the crate `rs_merkle` 1.5.0.
+
+#![targets("x86_64-linux")]
+#![total]
+
+pub mod algorithms;
+mod error;
+mod hasher;
+mod lists;
+mod merkle_proof;
+mod merkle_tree;
+mod partial_tree;
+pub mod utils;
+
+pub use error::{Error, ErrorKind};
+pub use hasher::{Hash, Hasher, concat_and_hash};
+pub use merkle_proof::MerkleProof;
+pub use merkle_tree::MerkleTree;

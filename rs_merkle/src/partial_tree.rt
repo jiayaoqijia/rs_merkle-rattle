@@ -1,0 +1,113 @@
+// Copyright 2026 The rs_merkle-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The layers of a tree of which some nodes are known, worked out up to the root, as the crate's `PartialTree::build`
+//! does.
+
+use crate::error::Error;
+use crate::hasher::{Hash, Hasher, concat_and_hash};
+use crate::lists::{copy_of, extend};
+use crate::utils::indices::parent_indices;
+
+/// A node and its index in its layer.
+pub type Node = (usize, Hash);
+
+/// `x` put into `items`, before the first item with a larger index.
+pub fn insert(items: &Vec<Node>, x: Node) -> Vec<Node>
+    ensures { result ≡ specs.insert x items.now }
+{
+    let mut out: Vec<Node> = Vec::new();
+    let mut placed = false;
+    for &item in items {
+        if !placed && x.0 < item.0 {
+            out.push(x);
+            placed = true;
+        }
+        out.push(item);
+    }
+    if !placed {
+        out.push(x);
+    }
+    out
+}
+
+/// The nodes, by their index. Those with the same index keep their order, as in the crate's stable sort.
+pub fn sort_nodes(items: &Vec<Node>) -> Vec<Node>
+    ensures { result ≡ specs.sort items.now }
+{
+    let mut out: Vec<Node> = Vec::new();
+    for &item in items {
+        out = insert(&out, item);
+    }
+    out
+}
+
+/// The index of each node.
+pub fn indices_of(nodes: &[Node]) -> Vec<usize>
+    ensures { result ≡ specs.indices_of nodes.now }
+{
+    let mut out: Vec<usize> = Vec::new();
+    for &node in nodes {
+        out.push(node.0);
+    }
+    out
+}
+
+/// The hash of each node.
+pub fn hashes_of(nodes: &[Node]) -> Vec<Hash>
+    ensures { result ≡ specs.hashes_of nodes.now }
+{
+    let mut out: Vec<Hash> = Vec::new();
+    for &node in nodes {
+        out.push(node.1);
+    }
+    out
+}
+
+/// The layer above: for each parent, the hash of the two children at its place in the list.
+pub fn parent_layer<T: Hasher>(layer: &Vec<Node>) -> Result<Vec<Node>, Error>
+    ensures found { (it : _) → result ≡ Ok it → specs.up_layer T-Hasher.digest layer.now ≡ Some it }
+    ensures failed { (error : _) → result ≡ Err error → specs.up_layer T-Hasher.digest layer.now ≡ None }
+{
+    let indices = indices_of(layer);
+    let nodes = hashes_of(layer);
+    let parents = parent_indices(&indices);
+    let mut out: Vec<Node> = Vec::new();
+    let mut at = 0;
+    for &parent in &parents {
+        if at < nodes.len() {
+            let left = nodes[at];
+            at += 1;
+            let mut right = None;
+            if at < nodes.len() {
+                right = Some(nodes[at]);
+                at += 1;
+            }
+            out.push((parent, concat_and_hash::<T>(&left, right)));
+        } else {
+            return Err(Error::not_enough_helper_nodes());
+        }
+    }
+    Ok(out)
+}
+
+/// The layers of the tree, from the known nodes of each layer, for a tree of `depth` layers below its root.
+pub fn build<T: Hasher>(partial_layers: &Vec<Vec<Node>>, depth: usize) -> Result<Vec<Vec<Node>>, Error>
+    ensures found { (it : _) → result ≡ Ok it → specs.build T-Hasher.digest partial_layers.now depth ≡ Some it }
+    ensures failed { (error : _) → result ≡ Err error → specs.build T-Hasher.digest partial_layers.now depth ≡ None }
+{
+    let mut tree: Vec<Vec<Node>> = Vec::new();
+    let mut current: Vec<Node> = Vec::new();
+    let mut layer = 0;
+    while layer < depth {
+        if layer < partial_layers.len() {
+            extend(&mut current, &partial_layers[layer]);
+        }
+        current = sort_nodes(&current);
+        tree.push(copy_of(&current));
+        current = parent_layer::<T>(&current)?;
+        layer += 1;
+    }
+    tree.push(current);
+    Ok(tree)
+}

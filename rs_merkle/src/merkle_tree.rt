@@ -1,0 +1,286 @@
+// Copyright 2026 The rs_merkle-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! A Merkle tree, with leaves that are added and committed, and commits that can be undone.
+
+use std::marker::PhantomData;
+
+use crate::hasher::{Hash, Hasher, concat_and_hash};
+use crate::lists::{copy_of, extend};
+use crate::merkle_proof::MerkleProof;
+use crate::utils::collections::{difference, to_hex_string};
+use crate::utils::indices::{parent_indices, sibling_indices, tree_depth};
+
+/// The committed tree, layer by layer from the leaves; the count of leaves after each commit; and the leaves that
+/// aren't committed yet.
+pub struct MerkleTree<T: Hasher> {
+    layers: Vec<Vec<Hash>>,
+    history: Vec<usize>,
+    uncommitted_leaves: Vec<Hash>,
+    marker: PhantomData<T>,
+}
+
+impl<T: Hasher> Drop for MerkleTree<T> {
+    fn drop(&mut self);
+}
+
+/// The layer above a whole layer.
+fn up<T: Hasher>(layer: &Vec<Hash>) -> Vec<Hash>
+    ensures { result ≡ specs.up T-Hasher.digest layer.now }
+{
+    let mut out: Vec<Hash> = Vec::new();
+    let mut at = 0;
+    while at < layer.len() {
+        let left = layer[at];
+        at += 1;
+        let mut right = None;
+        if at < layer.len() {
+            right = Some(layer[at]);
+            at += 1;
+        }
+        out.push(concat_and_hash::<T>(&left, right));
+    }
+    out
+}
+
+/// The layers of the tree of these leaves, as the crate has them: one more than `tree_depth`, so that a tree whose
+/// count of leaves is a power of two has its root twice.
+fn layers_of<T: Hasher>(leaves: &Vec<Hash>) -> Vec<Vec<Hash>>
+    ensures { result ≡ specs.layers T-Hasher.digest leaves.now }
+{
+    let mut layers: Vec<Vec<Hash>> = Vec::new();
+    if leaves.len() == 0 {
+        return layers;
+    }
+    let depth = tree_depth(leaves.len());
+    let mut current = copy_of(leaves);
+    let mut layer = 0;
+    while layer < depth {
+        let next = up::<T>(&current);
+        layers.push(current);
+        current = next;
+        layer += 1;
+    }
+    layers.push(current);
+    layers
+}
+
+/// Adds the nodes of `layer` at these indices, where it has them.
+fn pick_into(helpers: &mut Vec<Hash>, needed: &[usize], layer: &[Hash])
+    ensures { helpers.new ≡ helpers.old ++ specs.pick needed.now layer.now }
+{
+    for &index in needed {
+        if index < layer.len() {
+            helpers.push(layer[index]);
+        }
+    }
+}
+
+/// The first node of the last layer.
+fn top(layers: &Vec<Vec<Hash>>) -> Option<Hash>
+    ensures { result ≡ specs.top layers.now }
+{
+    let count = layers.len();
+    if count == 0 {
+        return None;
+    }
+    if layers[count - 1].len() == 0 {
+        return None;
+    }
+    Some(layers[count - 1][0])
+}
+
+impl<T: Hasher> MerkleTree<T> {
+    /// A tree without leaves.
+    pub fn new() -> MerkleTree<T>
+        ensures { (result.layers ≡ []) × (result.history ≡ []) × (result.uncommitted_leaves ≡ []) }
+    {
+        MerkleTree { layers: Vec::new(), history: Vec::new(), uncommitted_leaves: Vec::new(), marker: PhantomData }
+    }
+
+    /// The tree of these leaves, committed.
+    pub fn from_leaves(leaves: &[Hash]) -> MerkleTree<T>
+        ensures { (result.layers ≡ specs.layers T-Hasher.digest leaves.now) × (result.uncommitted_leaves ≡ []) }
+    {
+        let mut tree = MerkleTree::new();
+        let mut copy = copy_of(leaves);
+        tree.append(&mut copy);
+        tree.commit();
+        tree
+    }
+
+    /// The root of the committed tree, or `None` if it has no leaves.
+    pub fn root(&self) -> Option<Hash>
+        ensures { result ≡ specs.top self.now.layers }
+    {
+        top(&self.layers)
+    }
+
+    /// The root in hexadecimal.
+    pub fn root_hex(&self) -> Option<String> {
+        match self.root() {
+            Some(root) => Some(to_hex_string(&root)),
+            None => None,
+        }
+    }
+
+    /// The hashes that a proof of these leaves needs, layer by layer.
+    fn helper_nodes(&self, leaf_indices: &[usize]) -> Vec<Hash>
+        ensures { result ≡ specs.helpers self.now.layers leaf_indices.now }
+    {
+        let mut current = copy_of(leaf_indices);
+        let mut helpers: Vec<Hash> = Vec::new();
+        for layer in &self.layers {
+            let siblings = sibling_indices(&current);
+            let needed = difference(&siblings, &current);
+            pick_into(&mut helpers, &needed, layer);
+            current = parent_indices(&current);
+        }
+        helpers
+    }
+
+    /// A proof that the leaves at these indices are in the committed tree.
+    pub fn proof(&self, leaf_indices: &[usize]) -> MerkleProof<T>
+        ensures { result.proof_hashes ≡ specs.helpers self.now.layers leaf_indices.now }
+    {
+        MerkleProof::new(self.helper_nodes(leaf_indices))
+    }
+
+    /// Adds a leaf, which counts once it is committed.
+    pub fn insert(&mut self, leaf: Hash)
+        ensures {
+            (self.new.layers ≡ self.old.layers) × (self.new.history ≡ self.old.history)
+            × (self.new.uncommitted_leaves ≡ self.old.uncommitted_leaves ++ [ leaf ])
+        }
+    {
+        self.uncommitted_leaves.push(leaf);
+    }
+
+    /// Adds the leaves, and leaves `leaves` empty.
+    pub fn append(&mut self, leaves: &mut Vec<Hash>)
+        ensures {
+            (self.new.layers ≡ self.old.layers) × (self.new.history ≡ self.old.history)
+            × (self.new.uncommitted_leaves ≡ self.old.uncommitted_leaves ++ leaves.old) × (leaves.new ≡ [])
+        }
+    {
+        extend(&mut self.uncommitted_leaves, leaves);
+        leaves.clear();
+    }
+
+    /// Adds the leaves that aren't committed to the tree, if there are any.
+    pub fn commit(&mut self)
+        ensures nothing { self.old.uncommitted_leaves ≡ [] → self.new ≡ self.old }
+        ensures added {
+            ¬ (self.old.uncommitted_leaves ≡ []) →
+              let all = specs.leaves_of self.old.layers ++ self.old.uncommitted_leaves in
+              (self.new.layers ≡ specs.layers T-Hasher.digest all) × (self.new.history ≡ self.old.history ++ [ length all ])
+              × (self.new.uncommitted_leaves ≡ [])
+        }
+    {
+        if self.uncommitted_leaves.len() == 0 {
+            return;
+        }
+        let mut all: Vec<Hash> = self.leaves_vec();
+        extend(&mut all, &self.uncommitted_leaves);
+        self.layers = layers_of::<T>(&all);
+        self.history.push(all.len());
+        self.uncommitted_leaves.clear();
+    }
+
+    /// Undoes the last commit.
+    pub fn rollback(&mut self)
+        ensures {
+            (self.new.layers
+              ≡ specs.layers T-Hasher.digest
+                  (take (specs.kept_after self.old.history) (specs.leaves_of self.old.layers)))
+            × (self.new.history ≡ take (length self.old.history - 1) self.old.history)
+            × (self.new.uncommitted_leaves ≡ self.old.uncommitted_leaves)
+        }
+    {
+        let _ = self.history.pop();
+        let kept_commits = self.history.len();
+        let mut count = 0;
+        if kept_commits > 0 {
+            count = self.history[kept_commits - 1];
+        }
+        let leaves = self.leaves_vec();
+        let mut kept: Vec<Hash> = Vec::new();
+        let mut i = 0;
+        while i < count && i < leaves.len() {
+            kept.push(leaves[i]);
+            i += 1;
+        }
+        self.layers = layers_of::<T>(&kept);
+    }
+
+    /// The root that the tree would have after a commit, or `None` if there is nothing to commit.
+    pub fn uncommitted_root(&self) -> Option<Hash>
+        ensures none { self.now.uncommitted_leaves ≡ [] → result ≡ None }
+        ensures some {
+            ¬ (self.now.uncommitted_leaves ≡ []) →
+              result
+                ≡ specs.top (specs.layers T-Hasher.digest (specs.leaves_of self.now.layers ++ self.now.uncommitted_leaves))
+        }
+    {
+        if self.uncommitted_leaves.len() == 0 {
+            return None;
+        }
+        let mut all: Vec<Hash> = self.leaves_vec();
+        extend(&mut all, &self.uncommitted_leaves);
+        top(&layers_of::<T>(&all))
+    }
+
+    /// The same in hexadecimal.
+    pub fn uncommitted_root_hex(&self) -> Option<String> {
+        match self.uncommitted_root() {
+            Some(root) => Some(to_hex_string(&root)),
+            None => None,
+        }
+    }
+
+    /// Forgets the leaves that aren't committed.
+    pub fn abort_uncommitted(&mut self)
+        ensures {
+            (self.new.layers ≡ self.old.layers) × (self.new.history ≡ self.old.history)
+            × (self.new.uncommitted_leaves ≡ [])
+        }
+    {
+        self.uncommitted_leaves.clear();
+    }
+
+    /// The count of layers less one. The crate subtracts without a check, so a tree without leaves gives
+    /// `usize::MAX` in a release build. This does the same.
+    pub fn depth(&self) -> usize {
+        self.layers.len().wrapping_sub(1)
+    }
+
+    /// The committed leaves, or `None` if there are none.
+    pub fn leaves(&self) -> Option<Vec<Hash>>
+        ensures none { self.now.layers ≡ [] → result ≡ None }
+        ensures some { ¬ (self.now.layers ≡ []) → result ≡ Some (specs.leaves_of self.now.layers) }
+    {
+        if self.layers.len() == 0 {
+            return None;
+        }
+        Some(copy_of(&self.layers[0]))
+    }
+
+    /// The count of committed leaves.
+    pub fn leaves_len(&self) -> usize
+        ensures { result ≡ length (specs.leaves_of self.now.layers) }
+    {
+        if self.layers.len() == 0 {
+            return 0;
+        }
+        self.layers[0].len()
+    }
+
+    fn leaves_vec(&self) -> Vec<Hash>
+        ensures { result ≡ specs.leaves_of self.now.layers }
+    {
+        if self.layers.len() == 0 {
+            return Vec::new();
+        }
+        copy_of(&self.layers[0])
+    }
+}

@@ -1,0 +1,32 @@
+-- Copyright 2026 The rs_merkle-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from native.List use elements, lengths
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, is_nil, take_next
+from Rattle.rs_merkle.specs.Lemmas use
+    bits-step, build-none, build-some, iterate-step, layer_at-at, layer_at-past, needed-step, pair-none, pair-one,
+    pair-two, prefix-cons, take_layers-step, top-last, trim-empty, trim-even, trim-other, trim-pop, up-one, up-two,
+    zip-next, at_or_zero-at, at_or_zero-past, take-add, concat-push, first_of-at, first_of-empty, last_first-empty, with_leaves-set, with_leaves-empty
+from native.List use drop-drop, take-append-drop, take_of_length-le
+from std.List use append-nil, append_assoc
+from std.Path use sym, ◌∙◌, ◌≡◌
+from RattleGenerated.Prelude use ◌-◌
+from Rattle.rs_merkle.crate.needs use utils-indices-proof_indices_by_layers-returns-goal
+
+pub ruleset default_tactic = (
+    with_elements, elements, lengths, append-nil, append_assoc, take_next, drop-drop, prefix-cons, zip-next, up-two,
+    up-one, pair-two, pair-one, pair-none, iterate-step, layer_at-at, layer_at-past, build-some, build-none, bits-step,
+    needed-step, trim-pop, trim-even, trim-empty, trim-other, take_layers-step, top-last,
+    first_of-at, first_of-empty, last_first-empty, with_leaves-set, with_leaves-empty, at_or_zero-at, at_or_zero-past,
+    take-add, concat-push, take_of_length-le, is_nil, take-append-drop
+  )
+
+pub utils-indices-proof_indices_by_layers-returns {𝓁} : utils-indices-proof_indices_by_layers-returns-goal {𝓁}
+utils-indices-proof_indices_by_layers-returns known =
+    let inv = known.loop-layer.invariant in
+    let none : known.tree_depth-depth.result - known.loop-layer.layer ≡ 0 = omega (known.loop-layer-test.is, inv.1) in
+    sym (append-nil _) ∙ rw none at inv.0

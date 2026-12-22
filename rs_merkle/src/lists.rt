@@ -1,0 +1,38 @@
+// Copyright 2026 The rs_merkle-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Copies of lists, with contracts that say so.
+
+use crate::hasher::Hash;
+
+/// Puts the items of `from` after those of `to`.
+pub fn extend<X: Copy + Drop>(to: &mut Vec<X>, from: &[X])
+    ensures { to.new ≡ to.old ++ from.now }
+{
+    for &x in from {
+        to.push(x);
+    }
+}
+
+/// A copy.
+pub fn copy_of<X: Copy + Drop>(from: &[X]) -> Vec<X>
+    ensures { result ≡ from.now }
+{
+    let mut out = Vec::new();
+    extend(&mut out, from);
+    out
+}
+
+/// Each index with the hash at its place in `hashes`, counting from `from`.
+pub fn zip_from(indices: &[usize], hashes: &[Hash], from: usize) -> Vec<(usize, Hash)>
+    requires { from + length indices.now ≤ length hashes.now }
+    ensures { result ≡ specs.zip indices.now (drop from hashes.now) }
+{
+    let mut out: Vec<(usize, Hash)> = Vec::new();
+    let mut at = from;
+    for &index in indices {
+        out.push((index, hashes[at]));
+        at += 1;
+    }
+    out
+}

@@ -1,0 +1,162 @@
+// Copyright 2026 The rs_merkle-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! A proof that some leaves are in a tree: the hashes of the other nodes that the root needs.
+
+use std::marker::PhantomData;
+
+use crate::error::Error;
+use crate::hasher::{Hash, Hasher};
+use crate::lists::{copy_of, extend, zip_from};
+use crate::partial_tree::{Node, build, indices_of, sort_nodes};
+use crate::utils::collections::to_hex_string;
+use crate::utils::indices::{proof_indices_by_layers, tree_depth};
+
+/// The hashes of a proof, layer by layer from the leaves, and left to right in each layer.
+pub struct MerkleProof<T: Hasher> {
+    proof_hashes: Vec<Hash>,
+    marker: PhantomData<T>,
+}
+
+impl<T: Hasher> Drop for MerkleProof<T> {
+    fn drop(&mut self);
+}
+
+/// The hash of the first node of the last layer.
+fn top_hash(tree: &Vec<Vec<Node>>) -> Option<Hash>
+    ensures { result ≡ specs.root_of (Some tree.now) }
+{
+    let count = tree.len();
+    if count == 0 {
+        return None;
+    }
+    if tree[count - 1].len() == 0 {
+        return None;
+    }
+    Some(tree[count - 1][0].1)
+}
+
+impl<T: Hasher> MerkleProof<T> {
+    pub fn new(proof_hashes: Vec<Hash>) -> MerkleProof<T>
+        ensures { result.proof_hashes ≡ proof_hashes }
+    {
+        MerkleProof { proof_hashes, marker: PhantomData }
+    }
+
+    /// The hashes of the proof, one after the other.
+    pub fn proof_hashes(&self) -> &[Hash]
+        ensures { result.now ≡ self.now.proof_hashes }
+    {
+        &self.proof_hashes
+    }
+
+    /// The hashes in hexadecimal.
+    pub fn proof_hashes_hex(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for hash in &self.proof_hashes {
+            out.push(to_hex_string(hash));
+        }
+        out
+    }
+
+    /// The bytes of the hashes, one after the other, as the crate's `DirectHashesOrder` writes them.
+    pub fn to_bytes(&self) -> Vec<u8>
+        ensures { result ≡ specs.concat self.now.proof_hashes }
+    {
+        let mut out: Vec<u8> = Vec::new();
+        for hash in &self.proof_hashes {
+            extend(&mut out, hash);
+        }
+        out
+    }
+
+    /// A proof from the bytes of its hashes, which have to be a whole number of hashes.
+    pub fn from_bytes(bytes: &[u8]) -> Result<MerkleProof<T>, Error>
+        ensures found { (it : _) → result ≡ Ok it → specs.concat it.proof_hashes ≡ bytes.now }
+        ensures failed { (error : _) → result ≡ Err error → ¬ (length bytes.now % 32 ≡ 0) }
+    {
+        if bytes.len() % 32 != 0 {
+            return Err(Error::wrong_proof_size(bytes.len(), 32));
+        }
+        let mut hashes: Vec<Hash> = Vec::new();
+        let mut rest = bytes;
+        while rest.len() >= 32 {
+            let (front, back) = rest.split_at(32);
+            let mut hash = [0u8; 32];
+            hash.copy_from_slice(front);
+            hashes.push(hash);
+            rest = back;
+        }
+        Ok(MerkleProof::new(hashes))
+    }
+
+    /// The root of the tree of `total_leaves_count` leaves that has these leaves at these indices and the proof's
+    /// hashes where the proof needs them.
+    pub fn root(&self, leaf_indices: &[usize], leaf_hashes: &[Hash], total_leaves_count: usize) -> Result<Hash, Error>
+        ensures found {
+            (it : _) → result ≡ Ok it →
+              specs.proof_root T-Hasher.digest self.now.proof_hashes leaf_indices.now leaf_hashes.now total_leaves_count
+                ≡ Some it
+        }
+        ensures failed {
+            (error : _) → result ≡ Err error →
+              specs.proof_root T-Hasher.digest self.now.proof_hashes leaf_indices.now leaf_hashes.now total_leaves_count
+                ≡ None
+        }
+    {
+        if leaf_indices.len() != leaf_hashes.len() {
+            return Err(Error::leaves_indices_count_mismatch(leaf_indices.len(), leaf_hashes.len()));
+        }
+        let tree_depth = tree_depth(total_leaves_count);
+        let unsorted = zip_from(leaf_indices, leaf_hashes, 0);
+        let leaf_tuples = sort_nodes(&unsorted);
+        let sorted_indices = indices_of(&leaf_tuples);
+        let needed = proof_indices_by_layers(&sorted_indices, total_leaves_count);
+        let mut proof_layers: Vec<Vec<Node>> = Vec::new();
+        let mut used = 0;
+        for indices in &needed {
+            if self.proof_hashes.len() - used < indices.len() {
+                return Err(Error::not_enough_hashes_to_calculate_root());
+            }
+            proof_layers.push(zip_from(indices, &self.proof_hashes, used));
+            used += indices.len();
+        }
+        if proof_layers.len() > 0 {
+            let mut first = copy_of(&proof_layers[0]);
+            extend(&mut first, &leaf_tuples);
+            proof_layers[0] = sort_nodes(&first);
+        } else {
+            proof_layers.push(leaf_tuples);
+        }
+        let tree = build::<T>(&proof_layers, tree_depth)?;
+        match top_hash(&tree) {
+            Some(root) => Ok(root),
+            None => Err(Error::not_enough_hashes_to_calculate_root()),
+        }
+    }
+
+    /// The root in hexadecimal.
+    pub fn root_hex(&self, leaf_indices: &[usize], leaf_hashes: &[Hash], total_leaves_count: usize) -> Result<String, Error> {
+        let root = self.root(leaf_indices, leaf_hashes, total_leaves_count)?;
+        Ok(to_hex_string(&root))
+    }
+
+    /// Whether the proof gives this root.
+    pub fn verify(&self, root: Hash, leaf_indices: &[usize], leaf_hashes: &[Hash], total_leaves_count: usize) -> bool
+        ensures yes {
+            result ≡ true →
+              specs.proof_root T-Hasher.digest self.now.proof_hashes leaf_indices.now leaf_hashes.now total_leaves_count
+                ≡ Some root
+        }
+        ensures no {
+            result ≡ false →
+              ¬ (specs.proof_root T-Hasher.digest self.now.proof_hashes leaf_indices.now leaf_hashes.now total_leaves_count
+                ≡ Some root)
+        }
+    {
+        match self.root(leaf_indices, leaf_hashes, total_leaves_count) {
+            Ok(extracted) => extracted == root,
+            Err(_) => false,
+        }
+    }
+}

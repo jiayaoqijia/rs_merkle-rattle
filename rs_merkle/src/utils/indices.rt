@@ -1,0 +1,104 @@
+// Copyright 2026 The rs_merkle-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Where the nodes of a tree are. A node's index counts from the left of its layer, from 0.
+
+use crate::lists::copy_of;
+use crate::utils::collections::difference;
+
+/// Whether the node is the left child of its parent.
+pub fn is_left_index(index: usize) -> bool
+    ensures { result ≡ eqb (index % 2) 0 }
+{
+    index % 2 == 0
+}
+
+/// The other child of the same parent. The crate adds 1 without a check, which wraps in a release build.
+pub fn get_sibling_index(index: usize) -> usize
+    ensures { result ≡ specs.sibling index }
+{
+    if is_left_index(index) {
+        return index.wrapping_add(1);
+    }
+    index - 1
+}
+
+/// The sibling of each node.
+pub fn sibling_indices(indices: &[usize]) -> Vec<usize>
+    ensures { result ≡ specs.siblings indices.now }
+{
+    let mut out = Vec::new();
+    for &index in indices {
+        out.push(get_sibling_index(index));
+    }
+    out
+}
+
+/// The parent's index in the layer above.
+pub fn parent_index(index: usize) -> usize
+    ensures { result ≡ index / 2 }
+{
+    index / 2
+}
+
+/// The parents of the nodes, without a parent twice in a row.
+pub fn parent_indices(indices: &[usize]) -> Vec<usize>
+    ensures { result ≡ specs.parents indices.now }
+{
+    let mut out: Vec<usize> = Vec::new();
+    let mut started = false;
+    let mut last = 0;
+    for &index in indices {
+        let parent = parent_index(index);
+        if !started || last != parent {
+            out.push(parent);
+            started = true;
+            last = parent;
+        }
+    }
+    out
+}
+
+/// How many layers a tree of so many leaves has, without its root: the count of bits of `leaves_count`.
+pub fn tree_depth(leaves_count: usize) -> usize
+    ensures { result ≡ specs.bits leaves_count }
+{
+    let mut depth = 0;
+    let mut left = leaves_count;
+    while left > 0 {
+        left /= 2;
+        depth += 1;
+    }
+    depth
+}
+
+/// `x / y`, rounded up.
+pub fn div_ceil(x: usize, y: usize) -> usize
+    requires { 0 < y }
+    ensures { result ≡ (x + y - 1) / y }
+{
+    x / y + if x % y != 0 { 1 } else { 0 }
+}
+
+/// For each layer, the indices of the nodes that a proof of these leaves has to give, in a tree of so many leaves.
+pub fn proof_indices_by_layers(sorted_leaf_indices: &[usize], leaves_count: usize) -> Vec<Vec<usize>>
+    ensures { result ≡ specs.needed sorted_leaf_indices.now leaves_count }
+{
+    let depth = tree_depth(leaves_count);
+    let mut count = leaves_count;
+    let mut layer_nodes = copy_of(sorted_leaf_indices);
+    let mut proof_indices: Vec<Vec<usize>> = Vec::new();
+    let mut layer = 0;
+    while layer < depth {
+        let mut siblings = sibling_indices(&layer_nodes);
+        let len = layer_nodes.len();
+        if count % 2 != 0 && len > 0 && layer_nodes[len - 1] == count - 1 {
+            let _ = siblings.pop();
+        }
+        proof_indices.push(difference(&siblings, &layer_nodes));
+        layer_nodes = parent_indices(&layer_nodes);
+        count = div_ceil(count, 2);
+        layer += 1;
+    }
+    proof_indices
+}

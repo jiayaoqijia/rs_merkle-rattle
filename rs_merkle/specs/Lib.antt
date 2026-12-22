@@ -1,0 +1,9 @@
+-- Copyright 2026 The rs_merkle-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- `Tree` says what the crate's trees, proofs and multiproofs are, as definitions. Contracts mention nothing else. A
+-- reviewer can skip `Lemmas`.
+
+pub mod Tree
+pub from Tree use *
+pub mod Lemmas
