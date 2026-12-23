@@ -1,0 +1,716 @@
+-- Copyright 2026 The rs_merkle-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The law of a proof of inclusion, for one leaf: if the root that the proof gives is the root of the tree, then the leaf
+-- is the tree's leaf at that index, or the proof holds two different inputs of the hash with the same hash.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use Bool, None, Option, Some, cond, eqb, false, ltb, not, true, ◌&&◌
+from Rattle.rs_merkle.specs.Tree use
+    Node, bits, bits_below, build, build_from, cons_some, difference, first_of, iterate, last_first, layer_at, layers,
+    helpers, needed, needed_for, pick, proof_root, root_of, sibling, siblings, sort, take_layers, top, trim, up, up_layer,
+    with_leaves
+from Rattle.rs_merkle.specs.Lemmas use bits-step
+from native.List use drop, drop-drop, get_elem?-eq-get_or, get_elem?-eq-none, get_or, length, length-append
+from native.Nat use pow-suc
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use some_inj
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Two different inputs of `d` with the same hash
+abbrev pub Collision : (List ℕ → List ℕ) → Type 0
+Collision d = (u : List ℕ) × (v : List ℕ) × (u ≢ v) × (d u ≡ d v)
+
+-- The root that a proof gives for the leaf `x` at index `j` of a layer of `c` nodes, `f` layers below the top, taking
+-- the proof's hashes in order: a left sibling, a right one, or none when the node is the last of an odd layer.
+abbrev pub path_root : (List ℕ → List ℕ) → ℕ → ℕ → ℕ → List ℕ → List (List ℕ) → Option (List ℕ)
+path_root d zero c j x ps = Some x
+path_root d (suc f) c j x [] =
+  cond (eqb (j % 2) 1) None (cond (ltb (j + 1) c) None (path_root d f ((c + 1) / 2) (j / 2) x []))
+path_root d (suc f) c j x (p ∷ rest) =
+  cond (eqb (j % 2) 1) (path_root d f ((c + 1) / 2) (j / 2) (d (p ++ x)) rest)
+    (cond (ltb (j + 1) c) (path_root d f ((c + 1) / 2) (j / 2) (d (x ++ p)) rest)
+      (path_root d f ((c + 1) / 2) (j / 2) x (p ∷ rest)))
+
+-- ---- Lists of bytes
+
+abbrev pub same : List ℕ → List ℕ → Bool
+same [] [] = true
+same (a ∷ xs) (b ∷ ys) = eqb a b && same xs ys
+same _ _ = false
+
+pub same-eq : (a b : List ℕ) → same a b ≡ true → a ≡ b
+same-eq [] [] _ = refl
+same-eq [] (y ∷ ys) wrong = absurd (cc only wrong)
+same-eq (x ∷ xs) [] wrong = absurd (cc only wrong)
+same-eq (x ∷ xs) (y ∷ ys) both =
+    let head : x ≡ y = grind only both in
+    let rest : same xs ys ≡ true = grind only both in
+    ap (λ h. h ∷ xs) head ∙ ap (λ t. y ∷ t) (same-eq xs ys rest)
+
+pub same-refl : (a : List ℕ) → same a a ≡ true
+same-refl [] = refl
+same-refl (x ∷ xs) = grind only (same-refl xs)
+
+-- Equal or not
+pub decide : (a b : List ℕ) → (a ≡ b) ⊎ (a ≢ b)
+decide a b =
+    let cases : (same a b ≡ true) ⊎ (same a b ≡ false) = grind_qf in
+    elim cases [
+      | inl yes_same ↦ inl (same-eq a b yes_same)
+      | inr not_same ↦ inr (λ e. absurd (cc only (subst (λ v. same a v ≡ true) e (same-refl a), not_same)))
+    ]
+
+pub prefix-eq : (x a p b : List ℕ) → length x ≡ length a → x ++ p ≡ a ++ b → x ≡ a
+prefix-eq [] [] p b _ _ = refl
+prefix-eq [] (z ∷ zs) p b lens _ = absurd (omega only lens)
+prefix-eq (y ∷ xs) [] p b lens _ = absurd (omega only lens)
+prefix-eq (y ∷ xs) (z ∷ zs) p b lens e =
+    let head : y ≡ z = cc only (e) in
+    let tail : xs ++ p ≡ zs ++ b = cc only (e) in
+    ap (λ h. h ∷ xs) head ∙ ap (λ t. z ∷ t) (prefix-eq xs zs p b (omega only lens) tail)
+
+pub suffix-eq : (p a x b : List ℕ) → length p ≡ length a → p ++ x ≡ a ++ b → x ≡ b
+suffix-eq [] [] x b _ e = e
+suffix-eq [] (z ∷ zs) x b lens _ = absurd (omega only lens)
+suffix-eq (y ∷ ps) [] x b lens _ = absurd (omega only lens)
+suffix-eq (y ∷ ps) (z ∷ zs) x b lens e =
+    let tail : ps ++ x ≡ zs ++ b = cc only (e) in
+    suffix-eq ps zs x b (omega only lens) tail
+
+-- ---- One layer up
+
+pub length-up : (d : List ℕ → List ℕ) (l : List (List ℕ)) → length (up d l) ≡ (length l + 1) / 2
+length-up d [] = refl
+length-up d (a ∷ []) = refl
+length-up d (a ∷ b ∷ r) = let rest = length-up d r in omega only (rest)
+
+pub up-pair : (d : List ℕ → List ℕ) (l : List (List ℕ)) (m : ℕ) → 2 * m + 1 < length l
+    → get_or (up d l) m [] ≡ d (get_or l (2 * m) [] ++ get_or l (2 * m + 1) [])
+up-pair d [] m below = absurd (omega only below)
+up-pair d (a ∷ []) m below = absurd (omega only below)
+up-pair d (a ∷ b ∷ r) zero _ = refl
+up-pair d (a ∷ b ∷ r) (suc m) below =
+    let i0 : 2 * suc m ≡ suc (suc (2 * m)) = omega in
+    let i1 : 2 * suc m + 1 ≡ suc (suc (2 * m + 1)) = omega in
+    up-pair d r m (omega only below)
+    ∙ ap (λ k. d (k ++ get_or r (2 * m + 1) [])) (sym (ap (λ n. get_or (a ∷ b ∷ r) n []) i0))
+    ∙ ap (λ k. d (get_or (a ∷ b ∷ r) (2 * suc m) [] ++ k)) (sym (ap (λ n. get_or (a ∷ b ∷ r) n []) i1))
+
+pub up-last : (d : List ℕ → List ℕ) (l : List (List ℕ)) (m : ℕ) → length l ≡ 2 * m + 1
+    → get_or (up d l) m [] ≡ get_or l (2 * m) []
+up-last d [] m size = absurd (omega only size)
+up-last d (a ∷ []) zero _ = refl
+up-last d (a ∷ []) (suc m) size = absurd (omega only size)
+up-last d (a ∷ b ∷ r) zero size = absurd (omega only size)
+up-last d (a ∷ b ∷ r) (suc m) size =
+    let i0 : 2 * suc m ≡ suc (suc (2 * m)) = omega in
+    up-last d r m (omega only size) ∙ sym (ap (λ n. get_or (a ∷ b ∷ r) n []) i0)
+
+pub up-widths : (d : List ℕ → List ℕ) (w : ℕ) → ((y : List ℕ) → length (d y) ≡ w) → (l : List (List ℕ))
+    → ((k : ℕ) → k < length l → length (get_or l k []) ≡ w)
+    → (k : ℕ) → k < length (up d l) → length (get_or (up d l) k []) ≡ w
+up-widths d w dw [] lw k below = absurd (omega only below)
+up-widths d w dw (a ∷ []) lw zero _ = lw 0 omega
+up-widths d w dw (a ∷ []) lw (suc k) below = absurd (omega only below)
+up-widths d w dw (a ∷ b ∷ r) lw zero _ = dw (a ++ b)
+up-widths d w dw (a ∷ b ∷ r) lw (suc k) below =
+    up-widths d w dw r (λ i lt. lw (suc (suc i)) (omega only lt)) k (omega only below)
+
+top-step : (d : List ℕ → List ℕ) (f : ℕ) (l : List (List ℕ)) → top (iterate d (suc f) l) ≡ top (iterate d f (up d l))
+top-step d zero l = refl
+top-step d (suc f) l = refl
+
+top-base : (d : List ℕ → List ℕ) (l : List (List ℕ)) → 0 < length l → length l ≤ 1 → top (iterate d 0 l) ≡ Some (get_or l 0 [])
+top-base d [] some _ = absurd (omega only some)
+top-base d (a ∷ []) _ _ = refl
+top-base d (a ∷ b ∷ r) _ one = absurd (omega only one)
+
+-- ---- The law
+
+-- Where the computed node and the tree's node have the same hash one layer up
+step-up : (d : List ℕ → List ℕ) (u v : List ℕ) (x a : List ℕ) → d u ≡ d v → (u ≡ v → x ≡ a) → (x ≡ a) ⊎ Collision d
+step-up d u v x a hashes back =
+    elim (decide u v) [
+      | inl e ↦ inl (back e)
+      | inr ne ↦ inr (u, v, ne, hashes)
+    ]
+
+pub law-path : (d : List ℕ → List ℕ) (w : ℕ) → ((y : List ℕ) → length (d y) ≡ w) → (f : ℕ) (l : List (List ℕ))
+    → ((k : ℕ) → k < length l → length (get_or l k []) ≡ w)
+    → (j : ℕ) (x : List ℕ) → length x ≡ w → (ps : List (List ℕ)) (r : List ℕ)
+    → 0 < length l → j < length l → length l ≤ 2 ^ f
+    → path_root d f (length l) j x ps ≡ Some r → top (iterate d f l) ≡ Some r
+    → (x ≡ get_or l j []) ⊎ Collision d
+law-path d w dw zero l lw j x xw ps r some inside small path root =
+    let x_r : x ≡ r = some_inj.0 path in
+    let at : Some (get_or l 0 []) ≡ Some r = sym (top-base d l some (omega only small)) ∙ root in
+    let j0 : j ≡ 0 = omega only (inside, small) in
+    inl (x_r ∙ sym (some_inj.0 at) ∙ ap (λ i. get_or l i []) (sym j0))
+law-path d w dw (suc f) l lw j x xw ps r some inside small path root =
+    let c = length l in
+    let l2 = up d l in
+    let size : length l2 ≡ (c + 1) / 2 = length-up d l in
+    let p2 = pow-suc 2 f in
+    let small2 : length l2 ≤ 2 ^ f = omega only (size, small, p2) in
+    let some2 : 0 < length l2 = omega only (size, some) in
+    let inside2 : j / 2 < length l2 = omega only (size, inside) in
+    let root2 : top (iterate d f l2) ≡ Some r = sym (top-step d f l) ∙ root in
+    let lw2 = up-widths d w dw l lw in
+    let next = λ (x2 : List ℕ) (ps2 : List (List ℕ)) (w2 : length x2 ≡ w)
+        (p : path_root d f ((c + 1) / 2) (j / 2) x2 ps2 ≡ Some r).
+      law-path d w dw f l2 lw2 (j / 2) x2 w2 ps2 r some2 inside2 small2
+        (ap (λ k. path_root d f k (j / 2) x2 ps2) size ∙ p) root2 in
+    let cases : (j % 2 ≡ 1) ⊎ ((j % 2 ≡ 0) × (j + 1 < c)) ⊎ ((j % 2 ≡ 0) × (j + 1 ≡ c)) = omega only (inside) in
+    elim cases [
+      | inl odd ↦
+        let m = j / 2 in
+        let pair = up-pair d l m (omega only (odd, inside)) in
+        let left : 2 * m ≡ j - 1 = omega only odd in
+        let right : 2 * m + 1 ≡ j = omega only odd in
+        let t : eqb (j % 2) 1 ≡ true = grind only (odd) in
+        elim ps as (λ q. path_root d (suc f) c j x q ≡ Some r → (x ≡ get_or l j []) ⊎ Collision d) [
+          | [] ↦ λ p. let bad : None ≡ Some r = rw (t) at p in absurd (cc only (bad))
+          | q ∷ rest ↦ λ p.
+            let a = get_or l (j - 1) [] in
+            let b = get_or l j [] in
+            let p2 : path_root d f ((c + 1) / 2) (j / 2) (d (q ++ x)) rest ≡ Some r = rw (t) at p in
+            elim (next (d (q ++ x)) rest (dw (q ++ x)) p2) [
+              | inl same_node ↦
+                let hashes : d (q ++ x) ≡ d (a ++ b) =
+                  same_node ∙ pair ∙ ap (λ i. d (get_or l i [] ++ get_or l (2 * m + 1) [])) left
+                  ∙ ap (λ i. d (a ++ get_or l i [])) right in
+                step-up d (q ++ x) (a ++ b) x b hashes λ e.
+                  let lens : length q ≡ length a =
+                    let la = lw (j - 1) (omega only inside) in
+                    let lb = lw j inside in
+                    let all = ap length e in
+                    omega only (length-append q x, length-append a b, all, la, lb, xw) in
+                  suffix-eq q a x b lens e
+              | inr found ↦ inr found
+            ]
+        ] path
+      | inr even ↦ elim even [
+        | inl pair_case ↦
+          let (zero_rest, more) = pair_case in
+          let m = j / 2 in
+          let pair = up-pair d l m (omega only (zero_rest, more)) in
+          let left : 2 * m ≡ j = omega only zero_rest in
+          let right : 2 * m + 1 ≡ j + 1 = omega only zero_rest in
+          let t1 : eqb (j % 2) 1 ≡ false = grind only (zero_rest) in
+          let t2 : ltb (j + 1) c ≡ true = grind only (more) in
+          elim ps as (λ q. path_root d (suc f) c j x q ≡ Some r → (x ≡ get_or l j []) ⊎ Collision d) [
+            | [] ↦ λ p. let bad : None ≡ Some r = rw (t1, t2) at p in absurd (cc only (bad))
+            | q ∷ rest ↦ λ p.
+              let a = get_or l j [] in
+              let b = get_or l (j + 1) [] in
+              let p2 : path_root d f ((c + 1) / 2) (j / 2) (d (x ++ q)) rest ≡ Some r = rw (t1, t2) at p in
+              elim (next (d (x ++ q)) rest (dw (x ++ q)) p2) [
+                | inl same_node ↦
+                  let hashes : d (x ++ q) ≡ d (a ++ b) =
+                    same_node ∙ pair ∙ ap (λ i. d (get_or l i [] ++ get_or l (2 * m + 1) [])) left
+                    ∙ ap (λ i. d (a ++ get_or l i [])) right in
+                  step-up d (x ++ q) (a ++ b) x a hashes λ e.
+                    prefix-eq x a q b (xw ∙ sym (lw j inside)) e
+                | inr found ↦ inr found
+              ]
+          ] path
+        | inr last_case ↦
+          let (zero_rest, at_end) = last_case in
+          let m = j / 2 in
+          let last = up-last d l m (omega only (zero_rest, at_end)) in
+          let place : 2 * m ≡ j = omega only zero_rest in
+          let t1 : eqb (j % 2) 1 ≡ false = grind only (zero_rest) in
+          let t2 : ltb (j + 1) c ≡ false = grind only (at_end) in
+          let go : path_root d (suc f) c j x ps ≡ path_root d f ((c + 1) / 2) (j / 2) x ps =
+            elim ps as (λ q. path_root d (suc f) c j x q ≡ path_root d f ((c + 1) / 2) (j / 2) x q) [
+              | [] ↦ rw (t1, t2) refl
+              | q ∷ rest ↦ rw (t1, t2) refl
+            ] in
+          elim (next x ps xw (sym go ∙ path)) [
+            | inl same_node ↦ inl (same_node ∙ last ∙ ap (λ i. get_or l i []) place)
+            | inr found ↦ inr found
+          ]
+      ]
+    ]
+
+-- ---- The crate's computation, for one leaf
+
+-- One layer up, from a node and its sibling
+pub step-odd : (d : List ℕ → List ℕ) (j : ℕ) (x p : List ℕ) → j % 2 ≡ 1
+    → up_layer d (sort ([ (j, x) ] ++ [ (sibling j, p) ])) ≡ Some [ (j / 2, d (p ++ x)) ]
+step-odd d j x p odd =
+    let s : sibling j ≡ j - 1 = grind only (odd) in
+    let lt : ltb (j - 1) j ≡ true = grind only (odd) in
+    let par : eqb ((j - 1) / 2) (j / 2) ≡ true = grind only (odd) in
+    let h : (j - 1) / 2 ≡ j / 2 = omega only (odd) in
+    rw (s, lt, par, h) refl
+
+pub step-even : (d : List ℕ → List ℕ) (j : ℕ) (x p : List ℕ) → j % 2 ≡ 0 → j + 1 < 2 ^ 64
+    → up_layer d (sort ([ (j, x) ] ++ [ (sibling j, p) ])) ≡ Some [ (j / 2, d (x ++ p)) ]
+step-even d j x p even small =
+    let s : sibling j ≡ j + 1 = grind only (even, small) in
+    let lt : ltb (j + 1) j ≡ false = grind in
+    let par : eqb (j / 2) ((j + 1) / 2) ≡ true = grind only (even) in
+    rw (s, lt, par) refl
+
+pub step-alone : (d : List ℕ → List ℕ) (j : ℕ) (x : List ℕ) → up_layer d (sort ([ (j, x) ] ++ [])) ≡ Some [ (j / 2, x) ]
+step-alone d j x = refl
+
+
+-- Whether the node is the last of a layer of odd length, which goes up alone
+abbrev pub promote : ℕ → ℕ → Bool
+promote c j = eqb (j % 2) 0 && not (ltb (j + 1) c)
+
+-- The layers of a proof, from some layer up, as the crate takes them for one leaf: none where the node goes up alone,
+-- else its sibling with the next hash of the proof
+abbrev pub FitsL : List (List Node) → ℕ → ℕ → ℕ → List (List ℕ) → Type 0
+FitsL ls zero c j ps = j ≡ j
+FitsL ls (suc f) c j ps =
+  ((promote c j ≡ true) × (layer_at ls 0 ≡ []) × FitsL (drop 1 ls) f ((c + 1) / 2) (j / 2) ps)
+  ⊎ ((p : List ℕ) × (rest : List (List ℕ)) × (ps ≡ p ∷ rest) × (promote c j ≡ false)
+      × (layer_at ls 0 ≡ [ (sibling j, p) ]) × FitsL (drop 1 ls) f ((c + 1) / 2) (j / 2) rest)
+
+layer-drop : (p : List (List Node)) (k : ℕ) → layer_at p k ≡ layer_at (drop k p) 0
+layer-drop [] zero = refl
+layer-drop [] (suc k) = refl
+layer-drop (l ∷ r) zero = refl
+layer-drop (l ∷ r) (suc k) = layer-drop r k
+
+drop-one : (p : List (List Node)) (k : ℕ) → drop 1 (drop k p) ≡ drop (suc k) p
+drop-one p k = let e : k + 1 ≡ suc k = omega in drop-drop 1 k p ∙ ap (λ n. drop n p) e
+
+build-step : (d : List ℕ → List ℕ) (p : List (List Node)) (f k : ℕ) (c : List Node) {next : List Node}
+    → up_layer d (sort (c ++ layer_at p k)) ≡ Some next
+    → build_from d p (suc f) k c ≡ cons_some (sort (c ++ layer_at p k)) (build_from d p f (suc k) next)
+build-step d p f k c found = rw (found) refl
+
+cons-nonempty : (s : List Node) (b : Option (List (List Node))) → cons_some s b ≢ Some []
+cons-nonempty s None = λ e. cc only (e)
+cons-nonempty s (Some ls) = λ e. cc only (e)
+
+build-nonempty : (d : List ℕ → List ℕ) (p : List (List Node)) (f k : ℕ) (c : List Node) → build_from d p f k c ≢ Some []
+build-nonempty d p zero k c = λ e. cc only (e)
+build-nonempty d p (suc f) k c = go (up_layer d (sort (c ++ layer_at p k))) refl
+  where
+    go : (o : Option (List Node)) → up_layer d (sort (c ++ layer_at p k)) ≡ o → build_from d p (suc f) k c ≢ Some []
+    go None e = λ b. let none : build_from d p (suc f) k c ≡ None = rw (e) refl in cc only (none, b)
+    go (Some next) e = λ b. cons-nonempty (sort (c ++ layer_at p k)) (build_from d p f (suc k) next) (sym (build-step d p f k c e) ∙ b)
+
+root-cons : (s : List Node) (b : Option (List (List Node))) → b ≢ Some [] → root_of (cons_some s b) ≡ root_of b
+root-cons s None _ = refl
+root-cons s (Some []) ne = absurd (ne refl)
+root-cons s (Some (l ∷ ls)) _ = refl
+
+-- The path one layer up, by the case of the node
+path-alone : (d : List ℕ → List ℕ) (f c j : ℕ) (x : List ℕ) (ps : List (List ℕ)) → promote c j ≡ true
+    → path_root d (suc f) c j x ps ≡ path_root d f ((c + 1) / 2) (j / 2) x ps
+path-alone d f c j x [] pt =
+    let t1 : eqb (j % 2) 1 ≡ false = grind only (pt) in
+    let t2 : ltb (j + 1) c ≡ false = grind only (pt) in
+    rw (t1, t2) refl
+path-alone d f c j x (q ∷ rest) pt =
+    let t1 : eqb (j % 2) 1 ≡ false = grind only (pt) in
+    let t2 : ltb (j + 1) c ≡ false = grind only (pt) in
+    rw (t1, t2) refl
+
+path-left : (d : List ℕ → List ℕ) (f c j : ℕ) (x q : List ℕ) (rest : List (List ℕ)) → j % 2 ≡ 1
+    → path_root d (suc f) c j x (q ∷ rest) ≡ path_root d f ((c + 1) / 2) (j / 2) (d (q ++ x)) rest
+path-left d f c j x q rest odd = let t : eqb (j % 2) 1 ≡ true = grind only (odd) in rw (t) refl
+
+path-right : (d : List ℕ → List ℕ) (f c j : ℕ) (x q : List ℕ) (rest : List (List ℕ)) → j % 2 ≡ 0 → j + 1 < c
+    → path_root d (suc f) c j x (q ∷ rest) ≡ path_root d f ((c + 1) / 2) (j / 2) (d (x ++ q)) rest
+path-right d f c j x q rest even more =
+    let t1 : eqb (j % 2) 1 ≡ false = grind only (even) in
+    let t2 : ltb (j + 1) c ≡ true = grind only (more) in
+    rw (t1, t2) refl
+
+-- A node that doesn't go up alone has a sibling on its left, or one on its right in the layer
+side : (c j : ℕ) → promote c j ≡ false → (j % 2 ≡ 1) ⊎ ((j % 2 ≡ 0) × (j + 1 < c))
+side c j pf =
+    let cases : (j % 2 ≡ 1) ⊎ ((j % 2 ≡ 0) × (j + 1 < c)) ⊎ ((j % 2 ≡ 0) × (c ≤ j + 1)) = omega in
+    elim cases [
+      | inl odd ↦ inl odd
+      | inr rest ↦ elim rest [
+          | inl right ↦ inr right
+          | inr alone ↦ let (z, le) = alone in absurd (grind only (pf, z, le))
+        ]
+    ]
+
+-- From layer `k` up, the crate's root is the path's root
+pub build-path : (d : List ℕ → List ℕ) (p : List (List Node)) (f k c j : ℕ) (x : List ℕ) (ps : List (List ℕ))
+    → j < c → c ≤ 2 ^ 64 → FitsL (drop k p) f c j ps
+    → root_of (build_from d p f k [ (j, x) ]) ≡ path_root d f c j x ps
+build-path d p zero k c j x ps _ _ _ = refl
+build-path d p (suc f) k c j x ps inside small fits =
+    let next_fits = λ (q : List (List ℕ)) (fq : FitsL (drop 1 (drop k p)) f ((c + 1) / 2) (j / 2) q).
+      subst (λ l. FitsL l f ((c + 1) / 2) (j / 2) q) (drop-one p k) fq in
+    let up_root = λ (x2 : List ℕ) (q : List (List ℕ)) (fq : FitsL (drop 1 (drop k p)) f ((c + 1) / 2) (j / 2) q)
+        (found : up_layer d (sort ([ (j, x) ] ++ layer_at p k)) ≡ Some [ (j / 2, x2) ]).
+      ap root_of (build-step d p f k [ (j, x) ] found)
+      ∙ root-cons (sort ([ (j, x) ] ++ layer_at p k)) (build_from d p f (suc k) [ (j / 2, x2) ])
+          (build-nonempty d p f (suc k) [ (j / 2, x2) ])
+      ∙ build-path d p f (suc k) ((c + 1) / 2) (j / 2) x2 q (omega only (inside)) (omega only (small)) (next_fits q fq) in
+    elim fits [
+      | inl alone ↦
+        let (pt, empty, fq) = alone in
+        let at : layer_at p k ≡ [] = layer-drop p k ∙ empty in
+        let found : up_layer d (sort ([ (j, x) ] ++ layer_at p k)) ≡ Some [ (j / 2, x) ] =
+          ap (λ l. up_layer d (sort ([ (j, x) ] ++ l))) at ∙ step-alone d j x in
+        up_root x ps fq found ∙ sym (path-alone d f c j x ps pt)
+      | inr paired ↦
+        let (q, rest, ps_is, pf, one, fq) = paired in
+        let at : layer_at p k ≡ [ (sibling j, q) ] = layer-drop p k ∙ one in
+        elim (side c j pf) [
+          | inl odd ↦
+            let found : up_layer d (sort ([ (j, x) ] ++ layer_at p k)) ≡ Some [ (j / 2, d (q ++ x)) ] =
+              ap (λ l. up_layer d (sort ([ (j, x) ] ++ l))) at ∙ step-odd d j x q odd in
+            up_root (d (q ++ x)) rest fq found ∙ sym (ap (path_root d (suc f) c j x) ps_is ∙ path-left d f c j x q rest odd)
+          | inr right ↦
+            let (even, more) = right in
+            let found : up_layer d (sort ([ (j, x) ] ++ layer_at p k)) ≡ Some [ (j / 2, d (x ++ q)) ] =
+              ap (λ l. up_layer d (sort ([ (j, x) ] ++ l))) at ∙ step-even d j x q even (omega only (more, small)) in
+            up_root (d (x ++ q)) rest fq found
+            ∙ sym (ap (path_root d (suc f) c j x) ps_is ∙ path-right d f c j x q rest even more)
+        ]
+    ]
+
+-- ---- What the crate needs from the proof, for one leaf
+
+need-alone : (c j : ℕ) → promote c j ≡ true → j < c → difference (trim c [ j ] (siblings [ j ])) [ j ] ≡ []
+need-alone c j pt inside =
+    let f1 : eqb (c % 2) 0 ≡ false = grind only (pt, inside) in
+    let f2 : eqb j (c - 1) ≡ true = grind only (pt, inside) in
+    rw (f1, f2) refl
+
+need-sibling : (c j : ℕ) → promote c j ≡ false → j < c → c ≤ 2 ^ 64
+    → difference (trim c [ j ] (siblings [ j ])) [ j ] ≡ [ sibling j ]
+need-sibling c j pf inside small =
+    let ne : eqb j (sibling j) ≡ false = grind only (inside, small) in
+    let cases : (c % 2 ≡ 0) ⊎ ((c % 2 ≡ 1) × (j + 1 < c)) =
+      elim (side c j pf) [
+        | inl odd ↦ omega only (odd, inside)
+        | inr right ↦ let (z, m) = right in omega only (m)
+      ] in
+    elim cases [
+      | inl even ↦ let f1 : eqb (c % 2) 0 ≡ true = grind only (even) in rw (f1, ne) refl
+      | inr odd ↦
+        let (c_odd, more) = odd in
+        let f1 : eqb (c % 2) 0 ≡ false = grind only (c_odd) in
+        let f2 : eqb j (c - 1) ≡ false = grind only (more) in
+        rw (f1, f2, ne) refl
+    ]
+
+tl-empty : (proof : List (List ℕ)) (rest : List (List ℕ)) → take_layers proof ([] ∷ rest) ≡ cons_some [] (take_layers proof rest)
+tl-empty proof rest = let f : ltb (length proof) 0 ≡ false = grind in rw (f) refl
+
+tl-none : (s : ℕ) (rest : List (List ℕ)) → take_layers [] ([ s ] ∷ rest) ≡ None
+tl-none s rest = refl
+
+tl-one : (q : List ℕ) (ps : List (List ℕ)) (s : ℕ) (rest : List (List ℕ))
+    → take_layers (q ∷ ps) ([ s ] ∷ rest) ≡ cons_some [ (s, q) ] (take_layers ps rest)
+tl-one q ps s rest = let f : ltb (length (q ∷ ps)) 1 ≡ false = grind in rw (f) refl
+
+cons-inv : (s : List Node) (o : Option (List (List Node))) (ls : List (List Node)) → cons_some s o ≡ Some ls
+    → (ls2 : List (List Node)) × (ls ≡ s ∷ ls2) × (o ≡ Some ls2)
+cons-inv s None ls e = absurd (cc only (e))
+cons-inv s (Some l) ls e = (l, sym (some_inj.0 e), refl)
+
+fits-pair : (f c j : ℕ) (rest : List (List ℕ))
+    → ((q : List (List ℕ)) (ls2 : List (List Node)) → take_layers q rest ≡ Some ls2 → FitsL ls2 f ((c + 1) / 2) (j / 2) q)
+    → promote c j ≡ false → (proof : List (List ℕ)) (ls : List (List Node))
+    → take_layers proof ([ sibling j ] ∷ rest) ≡ Some ls → FitsL ls (suc f) c j proof
+fits-pair f c j rest ih pf [] ls e = absurd (cc only (sym (tl-none (sibling j) rest) ∙ e))
+fits-pair f c j rest ih pf (q ∷ ps) ls e =
+    let (ls2, is, more) = cons-inv [ (sibling j, q) ] (take_layers ps rest) ls (sym (tl-one q ps (sibling j) rest) ∙ e) in
+    subst (λ l. FitsL l (suc f) c j (q ∷ ps)) (sym is) (inr (q, ps, refl, pf, refl, ih ps ls2 more))
+
+pub needed-fits : (f c j : ℕ) (proof : List (List ℕ)) (ls : List (List Node)) → j < c → c ≤ 2 ^ 64
+    → take_layers proof (needed_for f c [ j ]) ≡ Some ls → FitsL ls f c j proof
+needed-fits zero c j proof ls _ _ _ = refl
+needed-fits (suc f) c j proof ls inside small e =
+    let rest = needed_for f ((c + 1) / 2) [ j / 2 ] in
+    let ih = λ (q : List (List ℕ)) (ls2 : List (List Node)) (more : take_layers q rest ≡ Some ls2).
+      needed-fits f ((c + 1) / 2) (j / 2) q ls2 (omega only (inside)) (omega only (small)) more in
+    let decided : (promote c j ≡ true) ⊎ (promote c j ≡ false) = grind_qf in
+    elim decided [
+      | inl pt ↦
+        let e2 : take_layers proof ([] ∷ rest) ≡ Some ls =
+          ap (λ n. take_layers proof (n ∷ rest)) (sym (need-alone c j pt inside)) ∙ e in
+        let (ls2, is, more) = cons-inv [] (take_layers proof rest) ls (sym (tl-empty proof rest) ∙ e2) in
+        subst (λ l. FitsL l (suc f) c j proof) (sym is) (inl (pt, refl, ih proof ls2 more))
+      | inr pf ↦
+        let e2 : take_layers proof ([ sibling j ] ∷ rest) ≡ Some ls =
+          ap (λ n. take_layers proof (n ∷ rest)) (sym (need-sibling c j pf inside small)) ∙ e in
+        fits-pair f c j rest ih pf proof ls e2
+    ]
+
+-- ---- Layer 0, where the leaf joins the proof's first layer
+
+sort-odd : (i : ℕ) (h p : List ℕ) → i % 2 ≡ 1
+    → sort ([] ++ sort ([ (sibling i, p) ] ++ [ (i, h) ])) ≡ sort ([ (i, h) ] ++ [ (sibling i, p) ])
+sort-odd i h p odd =
+    let s : sibling i ≡ i - 1 = grind only (odd) in
+    let lt1 : ltb i (i - 1) ≡ false = grind in
+    let lt2 : ltb (i - 1) i ≡ true = grind only (odd) in
+    let two : List Node = [ (i - 1, p), (i, h) ] in
+    let inner : sort ([ (sibling i, p) ] ++ [ (i, h) ]) ≡ two = rw (s, lt1) refl in
+    let again : sort ([] ++ two) ≡ two = rw (lt1) refl in
+    let other : sort ([ (i, h) ] ++ [ (sibling i, p) ]) ≡ two = rw (s, lt2) refl in
+    ap (λ l. sort ([] ++ l)) inner ∙ again ∙ sym other
+
+sort-even : (i : ℕ) (h p : List ℕ) → i % 2 ≡ 0 → i + 1 < 2 ^ 64
+    → sort ([] ++ sort ([ (sibling i, p) ] ++ [ (i, h) ])) ≡ sort ([ (i, h) ] ++ [ (sibling i, p) ])
+sort-even i h p even small =
+    let s : sibling i ≡ i + 1 = grind only (even, small) in
+    let lt1 : ltb i (i + 1) ≡ true = grind in
+    let lt2 : ltb (i + 1) i ≡ false = grind in
+    let two : List Node = [ (i, h), (i + 1, p) ] in
+    let inner : sort ([ (sibling i, p) ] ++ [ (i, h) ]) ≡ two = rw (s, lt1) refl in
+    let again : sort ([] ++ two) ≡ two = rw (lt2) refl in
+    let other : sort ([ (i, h) ] ++ [ (sibling i, p) ]) ≡ two = rw (s, lt2) refl in
+    ap (λ l. sort ([] ++ l)) inner ∙ again ∙ sym other
+
+zero-odd : (d : List ℕ → List ℕ) (i : ℕ) (h p : List ℕ) → i % 2 ≡ 1
+    → up_layer d (sort ([] ++ sort ([ (sibling i, p) ] ++ [ (i, h) ]))) ≡ Some [ (i / 2, d (p ++ h)) ]
+zero-odd d i h p odd = ap (up_layer d) (sort-odd i h p odd) ∙ step-odd d i h p odd
+
+zero-even : (d : List ℕ → List ℕ) (i : ℕ) (h p : List ℕ) → i % 2 ≡ 0 → i + 1 < 2 ^ 64
+    → up_layer d (sort ([] ++ sort ([ (sibling i, p) ] ++ [ (i, h) ]))) ≡ Some [ (i / 2, d (h ++ p)) ]
+zero-even d i h p even small = ap (up_layer d) (sort-even i h p even small) ∙ step-even d i h p even small
+
+leaves-alone : (ls : List (List Node)) (leaf : Node) → layer_at ls 0 ≡ []
+    → (layer_at (with_leaves ls [ leaf ]) 0 ≡ [ leaf ]) × (drop 1 (with_leaves ls [ leaf ]) ≡ drop 1 ls)
+leaves-alone [] leaf _ = (refl, refl)
+leaves-alone (l ∷ r) leaf empty = (ap (λ m. sort (m ++ [ leaf ])) empty, refl)
+
+leaves-pair : (ls : List (List Node)) (leaf sp : Node) → layer_at ls 0 ≡ [ sp ]
+    → (layer_at (with_leaves ls [ leaf ]) 0 ≡ sort ([ sp ] ++ [ leaf ])) × (drop 1 (with_leaves ls [ leaf ]) ≡ drop 1 ls)
+leaves-pair [] leaf sp e = absurd (cc only (e))
+leaves-pair (l ∷ r) leaf sp one = (ap (λ m. sort (m ++ [ leaf ])) one, refl)
+
+pow-bits : (k n : ℕ) → n < 2 ^ k → n < 2 ^ (bits_below k n)
+pow-bits zero n small = let p0 : 2 ^ 0 ≡ 1 = refl in omega only (small, p0)
+pow-bits (suc k) zero small = let p0 : 2 ^ 0 ≡ 1 = refl in omega only (p0)
+pow-bits (suc k) (suc m) small =
+    let n = suc m in
+    let nz : eqb n 0 ≡ false = grind in
+    let b = bits_below k (n / 2) in
+    let step : bits_below (suc k) n ≡ suc b = rw (nz) refl in
+    let pk = pow-suc 2 k in
+    let ih = pow-bits k (n / 2) (omega only (small, pk)) in
+    let pb = pow-suc 2 b in
+    subst (λ e. n < 2 ^ e) (sym step) (omega only (ih, pb))
+
+layers-iterate : (d : List ℕ → List ℕ) (leaves : List (List ℕ)) → 0 < length leaves
+    → layers d leaves ≡ iterate d (bits (length leaves)) leaves
+layers-iterate d [] some = absurd (omega only (some))
+layers-iterate d (x ∷ r) _ = refl
+
+-- ---- The crate's root of a proof for one leaf is the path's root
+
+pub crate-path : (d : List ℕ → List ℕ) (n i : ℕ) (h : List ℕ) (proof : List (List ℕ)) (ls : List (List Node))
+    → i < n → n < 2 ^ 64 → take_layers proof (needed [ i ] n) ≡ Some ls
+    → proof_root d proof [ i ] [ h ] n ≡ path_root d (bits n) n i h proof
+crate-path d n i h proof ls inside small e =
+    let pr : proof_root d proof [ i ] [ h ] n ≡ root_of (build d (with_leaves ls [ (i, h) ]) (bits n)) = rw (e) refl in
+    let bs = bits-step 64 n (omega only (inside)) small in
+    let f = bits_below (64 - 1) (n / 2) in
+    let bn : bits n ≡ suc f = bs.0 in
+    let e2 : take_layers proof (needed_for (suc f) n [ i ]) ≡ Some ls =
+      ap (λ b. take_layers proof (needed_for b n [ i ])) (sym bn) ∙ e in
+    let fits = needed-fits (suc f) n i proof ls inside (omega only (small)) e2 in
+    let P = with_leaves ls [ (i, h) ] in
+    let from_zero = λ (x2 : List ℕ) (q : List (List ℕ)) (fq : FitsL (drop 1 ls) f ((n + 1) / 2) (i / 2) q)
+        (drops : drop 1 P ≡ drop 1 ls) (found : up_layer d (sort ([] ++ layer_at P 0)) ≡ Some [ (i / 2, x2) ]).
+      ap root_of (build-step d P f 0 [] found)
+      ∙ root-cons (sort ([] ++ layer_at P 0)) (build_from d P f 1 [ (i / 2, x2) ]) (build-nonempty d P f 1 [ (i / 2, x2) ])
+      ∙ build-path d P f 1 ((n + 1) / 2) (i / 2) x2 q (omega only (inside)) (omega only (small))
+          (subst (λ l. FitsL l f ((n + 1) / 2) (i / 2) q) (sym drops) fq) in
+    let built : root_of (build d P (bits n)) ≡ root_of (build_from d P (suc f) 0 []) =
+      ap (λ b. root_of (build_from d P b 0 [])) bn in
+    let level : root_of (build_from d P (suc f) 0 []) ≡ path_root d (suc f) n i h proof =
+      elim fits [
+        | inl alone ↦
+          let (pt, empty, fq) = alone in
+          let (at, drops) = leaves-alone ls (i, h) empty in
+          let found : up_layer d (sort ([] ++ layer_at P 0)) ≡ Some [ (i / 2, h) ] =
+            ap (λ l. up_layer d (sort ([] ++ l))) at in
+          from_zero h proof fq drops found ∙ sym (path-alone d f n i h proof pt)
+        | inr paired ↦
+          let (q, rest, ps_is, pf, one, fq) = paired in
+          let (at, drops) = leaves-pair ls (i, h) (sibling i, q) one in
+          elim (side n i pf) [
+            | inl odd ↦
+              let found : up_layer d (sort ([] ++ layer_at P 0)) ≡ Some [ (i / 2, d (q ++ h)) ] =
+                ap (λ l. up_layer d (sort ([] ++ l))) at ∙ zero-odd d i h q odd in
+              from_zero (d (q ++ h)) rest fq drops found
+              ∙ sym (ap (path_root d (suc f) n i h) ps_is ∙ path-left d f n i h q rest odd)
+            | inr right ↦
+              let (even, more) = right in
+              let found : up_layer d (sort ([] ++ layer_at P 0)) ≡ Some [ (i / 2, d (h ++ q)) ] =
+                ap (λ l. up_layer d (sort ([] ++ l))) at ∙ zero-even d i h q even (omega only (more, small)) in
+              from_zero (d (h ++ q)) rest fq drops found
+              ∙ sym (ap (path_root d (suc f) n i h) ps_is ∙ path-right d f n i h q rest even more)
+          ]
+      ] in
+    pr ∙ built ∙ level ∙ ap (λ b. path_root d b n i h proof) (sym bn)
+
+-- ---- The law, for one leaf of a tree
+
+-- If the crate's root of a proof for leaf `h` at index `i` of a tree of `length leaves` leaves is the tree's root, then
+-- `h` is the tree's leaf there, or the proof gives two different inputs of `d` with the same hash. Hashes have `w`
+-- bytes.
+pub inclusion-one : (d : List ℕ → List ℕ) (w : ℕ) → ((y : List ℕ) → length (d y) ≡ w) → (leaves : List (List ℕ))
+    → ((k : ℕ) → k < length leaves → length (get_or leaves k []) ≡ w)
+    → (i : ℕ) (h : List ℕ) (proof : List (List ℕ)) (r : List ℕ)
+    → i < length leaves → length leaves < 2 ^ 64 → length h ≡ w
+    → proof_root d proof [ i ] [ h ] (length leaves) ≡ Some r → top (layers d leaves) ≡ Some r
+    → (h ≡ get_or leaves i []) ⊎ Collision d
+inclusion-one d w dw leaves lw i h proof r inside small hw given root = go (take_layers proof (needed [ i ] n)) refl
+  where
+    n : ℕ
+    n = length leaves
+    go : (o : Option (List (List Node))) → take_layers proof (needed [ i ] n) ≡ o → (h ≡ get_or leaves i []) ⊎ Collision d
+    go None e = let none : proof_root d proof [ i ] [ h ] n ≡ None = rw (e) refl in absurd (cc only (sym none ∙ given))
+    go (Some ls) e =
+      let path : path_root d (bits n) n i h proof ≡ Some r = sym (crate-path d n i h proof ls inside small e) ∙ given in
+      let below : n < 2 ^ (bits n) = pow-bits 64 n small in
+      let tree : top (iterate d (bits n) leaves) ≡ Some r =
+        sym (ap top (layers-iterate d leaves (omega only (inside)))) ∙ root in
+      law-path d w dw (bits n) leaves lw i h hw proof r (omega only (inside)) inside (omega only (below)) path tree
+
+-- ---- What `proof` makes, `verify` accepts, for one leaf
+
+diff-one : (j : ℕ) → eqb j (sibling j) ≡ false → difference (siblings [ j ]) [ j ] ≡ [ sibling j ]
+diff-one j ne = rw (ne) refl
+
+pick-in : (s : ℕ) (l : List (List ℕ)) → s < length l → pick [ s ] l ≡ [ get_or l s [] ]
+pick-in s l inside = rw (get_elem?-eq-get_or l [] inside) refl
+
+pick-out : (s : ℕ) (l : List (List ℕ)) → length l ≤ s → pick [ s ] l ≡ []
+pick-out s l past = rw (get_elem?-eq-none l past) refl
+
+-- The hashes that `proof` picks for one leaf fit what the crate's root needs
+pub picked-fit : (d : List ℕ → List ℕ) (f : ℕ) (l : List (List ℕ)) (j : ℕ) → j < length l → length l ≤ 2 ^ 64
+    → (ls : List (List Node)) × (take_layers (helpers (iterate d f l) [ j ]) (needed_for f (length l) [ j ]) ≡ Some ls)
+picked-fit d zero l j _ _ = ([], refl)
+picked-fit d (suc f) l j inside small =
+    let c = length l in
+    let l2 = up d l in
+    let size : length l2 ≡ (c + 1) / 2 = length-up d l in
+    let ne : eqb j (sibling j) ≡ false = grind only (inside, small) in
+    let (ls2, more) = picked-fit d f l2 (j / 2) (omega only (size, inside)) (omega only (size, small)) in
+    let H = helpers (iterate d f l2) [ j / 2 ] in
+    let R = needed_for f ((c + 1) / 2) [ j / 2 ] in
+    let more2 : take_layers H R ≡ Some ls2 = ap (λ k. take_layers H (needed_for f k [ j / 2 ])) (sym size) ∙ more in
+    let picked : helpers (iterate d (suc f) l) [ j ] ≡ pick [ sibling j ] l ++ H =
+      ap (λ s. pick s l ++ H) (diff-one j ne) in
+    let decided : (promote c j ≡ true) ⊎ (promote c j ≡ false) = grind_qf in
+    elim decided [
+      | inl pt ↦
+        let s_is : sibling j ≡ c = grind only (pt, inside, small) in
+        let none : pick [ sibling j ] l ≡ [] = pick-out (sibling j) l (omega only (s_is)) in
+        let shape : needed_for (suc f) c [ j ] ≡ [] ∷ R = ap (λ n. n ∷ R) (need-alone c j pt inside) in
+        ([] ∷ ls2,
+          ap (λ p. take_layers p (needed_for (suc f) c [ j ])) (picked ∙ ap (λ p. p ++ H) none)
+          ∙ ap (take_layers H) shape ∙ tl-empty H R ∙ ap (cons_some []) more2)
+      | inr pf ↦
+        let s_in : sibling j < c = elim (side c j pf) [
+            | inl odd ↦ let s : sibling j ≡ j - 1 = grind only (odd) in omega only (s, inside)
+            | inr right ↦ let (even, more_c) = right in let s : sibling j ≡ j + 1 = grind only (even, more_c, small) in
+                omega only (s, more_c)
+          ] in
+        let one : pick [ sibling j ] l ≡ [ get_or l (sibling j) [] ] = pick-in (sibling j) l s_in in
+        let shape : needed_for (suc f) c [ j ] ≡ [ sibling j ] ∷ R = ap (λ n. n ∷ R) (need-sibling c j pf inside small) in
+        ([ (sibling j, get_or l (sibling j) []) ] ∷ ls2,
+          ap (λ p. take_layers p (needed_for (suc f) c [ j ])) (picked ∙ ap (λ p. p ++ H) one)
+          ∙ ap (take_layers (get_or l (sibling j) [] ∷ H)) shape
+          ∙ tl-one (get_or l (sibling j) []) H (sibling j) R ∙ ap (cons_some [ (sibling j, get_or l (sibling j) []) ]) more2)
+    ]
+
+-- And the path over them gives the tree's root
+pub picked-path : (d : List ℕ → List ℕ) (f : ℕ) (l : List (List ℕ)) (j : ℕ) → 0 < length l → j < length l
+    → length l ≤ 2 ^ f → length l ≤ 2 ^ 64
+    → path_root d f (length l) j (get_or l j []) (helpers (iterate d f l) [ j ]) ≡ top (iterate d f l)
+picked-path d zero l j some inside small _ =
+    let j0 : j ≡ 0 = omega only (inside, small) in
+    ap (λ i. Some (get_or l i [])) j0 ∙ sym (top-base d l some (omega only small))
+picked-path d (suc f) l j some inside small big =
+    let c = length l in
+    let l2 = up d l in
+    let size : length l2 ≡ (c + 1) / 2 = length-up d l in
+    let p2 = pow-suc 2 f in
+    let ne : eqb j (sibling j) ≡ false = grind only (inside, big) in
+    let H = helpers (iterate d f l2) [ j / 2 ] in
+    let picked : helpers (iterate d (suc f) l) [ j ] ≡ pick [ sibling j ] l ++ H =
+      ap (λ s. pick s l ++ H) (diff-one j ne) in
+    let next = λ (x2 : List ℕ) (at : x2 ≡ get_or l2 (j / 2) []).
+      ap (λ k. path_root d f k (j / 2) x2 H) (sym size) ∙ ap (λ x. path_root d f (length l2) (j / 2) x H) at
+      ∙ picked-path d f l2 (j / 2) (omega only (size, some)) (omega only (size, inside)) (omega only (size, small, p2))
+          (omega only (size, big))
+      ∙ sym (top-step d f l) in
+    let decided : (promote c j ≡ true) ⊎ (promote c j ≡ false) = grind_qf in
+    elim decided [
+      | inl pt ↦
+        let s_is : sibling j ≡ c = grind only (pt, inside, big) in
+        let none : pick [ sibling j ] l ≡ [] = pick-out (sibling j) l (omega only (s_is)) in
+        let m = j / 2 in
+        let place : 2 * m ≡ j = grind only (pt) in
+        let last = up-last d l m (grind only (pt, inside)) in
+        ap (path_root d (suc f) c j (get_or l j [])) (picked ∙ ap (λ p. p ++ H) none)
+        ∙ path-alone d f c j (get_or l j []) H pt
+        ∙ next (get_or l j []) (sym (last ∙ ap (λ i. get_or l i []) place))
+      | inr pf ↦
+        elim (side c j pf) [
+          | inl odd ↦
+            let s : sibling j ≡ j - 1 = grind only (odd) in
+            let m = j / 2 in
+            let pair = up-pair d l m (omega only (odd, inside)) in
+            let left : 2 * m ≡ j - 1 = omega only odd in
+            let right : 2 * m + 1 ≡ j = omega only odd in
+            let q = get_or l (j - 1) [] in
+            let one : pick [ sibling j ] l ≡ [ q ] =
+              pick-in (sibling j) l (omega only (s, inside)) ∙ ap (λ k. [ get_or l k [] ]) s in
+            ap (path_root d (suc f) c j (get_or l j [])) (picked ∙ ap (λ p. p ++ H) one)
+            ∙ path-left d f c j (get_or l j []) q H odd
+            ∙ next (d (q ++ get_or l j []))
+                (sym (pair ∙ ap (λ i. d (get_or l i [] ++ get_or l (2 * m + 1) [])) left
+                  ∙ ap (λ i. d (q ++ get_or l i [])) right))
+          | inr side_right ↦
+            let (even, more) = side_right in
+            let s : sibling j ≡ j + 1 = grind only (even, more, big) in
+            let m = j / 2 in
+            let pair = up-pair d l m (omega only (even, more)) in
+            let left : 2 * m ≡ j = omega only even in
+            let right : 2 * m + 1 ≡ j + 1 = omega only even in
+            let q = get_or l (j + 1) [] in
+            let one : pick [ sibling j ] l ≡ [ q ] =
+              pick-in (sibling j) l (omega only (s, more)) ∙ ap (λ k. [ get_or l k [] ]) s in
+            ap (path_root d (suc f) c j (get_or l j [])) (picked ∙ ap (λ p. p ++ H) one)
+            ∙ path-right d f c j (get_or l j []) q H even more
+            ∙ next (d (get_or l j [] ++ q))
+                (sym (pair ∙ ap (λ i. d (get_or l i [] ++ get_or l (2 * m + 1) [])) left
+                  ∙ ap (λ i. d (get_or l j [] ++ get_or l i [])) right))
+        ]
+    ]
+
+-- The theorem: the root of the proof that `proof` makes for one leaf is the tree's root, so `verify` accepts it with
+-- that root.
+pub verify-proof-one : (d : List ℕ → List ℕ) (leaves : List (List ℕ)) (i : ℕ) → i < length leaves
+    → length leaves < 2 ^ 64
+    → proof_root d (helpers (layers d leaves) [ i ]) [ i ] [ get_or leaves i [] ] (length leaves) ≡ top (layers d leaves)
+verify-proof-one d leaves i inside small =
+    let n = length leaves in
+    let it = layers-iterate d leaves (omega only (inside)) in
+    let proof = helpers (layers d leaves) [ i ] in
+    let (ls, e0) = picked-fit d (bits n) leaves i inside (omega only (small)) in
+    let e : take_layers proof (needed [ i ] n) ≡ Some ls =
+      ap (λ L. take_layers (helpers L [ i ]) (needed [ i ] n)) it ∙ e0 in
+    let below : n < 2 ^ (bits n) = pow-bits 64 n small in
+    crate-path d n i (get_or leaves i []) proof ls inside small e
+    ∙ ap (λ L. path_root d (bits n) n i (get_or leaves i []) (helpers L [ i ])) it
+    ∙ picked-path d (bits n) leaves i (omega only (inside)) inside (omega only (below)) (omega only (small))
+    ∙ sym (ap top it)
+

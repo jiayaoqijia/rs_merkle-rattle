@@ -41,8 +41,8 @@ A program of yours that uses the library needs its own build, and gets its own p
 
 | Question | What there is instead |
 |:--|:--|
-| Does a proof that `proof` makes pass `verify`? | Tested, for every tree and set of leaves in 16,012 cases. No theorem joins `helpers` and `proof_root` |
-| Can a proof for a leaf that isn't in the tree be forged? | Nothing. That rests on the hash function |
+| Does a proof that `proof` makes for several leaves pass `verify`? | Tested, for every tree and set of leaves in 16,012 cases. For one leaf it is proved: `verify-proof-one` |
+| Can a proof for a leaf that isn't in the tree be forged? | For one leaf, only with two inputs that have the same hash, given the tree's true count of leaves: `inclusion-one`. For several leaves in one proof there is no theorem. That no such pair can be found rests on the hash function |
 | Which error does a refused proof get? | Tested to be the one of the Rust crate. The contracts say only where there is one |
 | Are a commit and a rollback the same as the crate's merge of a partial tree? | Tested. Here both build the layers again from the leaves |
 | How long does it take, and how much memory? | Nothing is claimed. The check of a proof of `k` leaves sorts with insertion, in time `k²` |

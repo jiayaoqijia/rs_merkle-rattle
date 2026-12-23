@@ -64,6 +64,9 @@ let bytes: Vec<u8> = proof.to_bytes();                     // and MerkleProof::<
 | `helpers ls indices` | The hashes of a proof of these leaves |
 | `proof_root d hashes indices leaves count` | The root worked out of a proof, as the crate does it, or `None` |
 
+`Rattle.rs_merkle.specs.Law` has two theorems for a proof of one leaf: `inclusion-one` (an accepted proof means that the
+leaf is in the tree, or it gives a `Collision d`) and `verify-proof-one` (the proof that `helpers` picks is accepted).
+
 `Rattle.sha256.specs.sha256` and `Rattle.tiny_keccak.specs.keccak256` are the hash functions.
 
 | After | The fact is |

@@ -7,3 +7,4 @@
 pub mod Tree
 pub from Tree use *
 pub mod Lemmas
+pub mod Law
